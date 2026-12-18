@@ -31,7 +31,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-HOST_VERSION = "0.1.3"
+HOST_VERSION = "0.1.4"
 NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
 DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
@@ -197,36 +197,39 @@ def detect_browser_extension_dirs() -> List[Dict[str, str]]:
     seen_paths = set()
     results: List[Dict[str, str]] = []
     for base in browser_bases:
-        if not base.is_dir():
+        try:
+            if not base.is_dir():
+                continue
+            pref_files = [p for pref_name in ("Secure Preferences", "Preferences") for p in base.glob(f"*/{pref_name}")]
+        except OSError:
             continue
-        for pref_name in ("Secure Preferences", "Preferences"):
-            for pref_file in base.glob(f"*/{pref_name}"):
-                try:
-                    raw = pref_file.read_text(encoding="utf-8", errors="ignore")
-                    if EXTENSION_ID not in raw:
-                        continue
-                    data = json.loads(raw)
-                    info = data.get("extensions", {}).get("settings", {}).get(EXTENSION_ID)
-                    if not isinstance(info, dict):
-                        continue
-                    ext_path_raw = str(info.get("path") or "").strip()
-                    if not ext_path_raw:
-                        continue
-                    ext_path = Path(ext_path_raw).expanduser().resolve()
-                    if str(ext_path) in seen_paths or not (ext_path / "manifest.json").is_file():
-                        continue
-                    seen_paths.add(str(ext_path))
-                    ver = get_installed_version(ext_path)
-                    results.append(
-                        {
-                            "browser": base.name,
-                            "profile": pref_file.parent.name,
-                            "path": str(ext_path),
-                            "version": ver,
-                        }
-                    )
-                except Exception:
+        for pref_file in pref_files:
+            try:
+                raw = pref_file.read_text(encoding="utf-8", errors="ignore")
+                if EXTENSION_ID not in raw:
                     continue
+                data = json.loads(raw)
+                info = data.get("extensions", {}).get("settings", {}).get(EXTENSION_ID)
+                if not isinstance(info, dict):
+                    continue
+                ext_path_raw = str(info.get("path") or "").strip()
+                if not ext_path_raw:
+                    continue
+                ext_path = Path(ext_path_raw).expanduser().resolve()
+                if str(ext_path) in seen_paths or not (ext_path / "manifest.json").is_file():
+                    continue
+                seen_paths.add(str(ext_path))
+                ver = get_installed_version(ext_path)
+                results.append(
+                    {
+                        "browser": base.name,
+                        "profile": pref_file.parent.name,
+                        "path": str(ext_path),
+                        "version": ver,
+                    }
+                )
+            except Exception:
+                continue
     results.sort(key=lambda x: (0 if "UnpackedExtensions" in x["path"] else 1, x["path"]))
     return results
 
@@ -1070,11 +1073,14 @@ def parse_semver(raw: str) -> Tuple[int, int, int]:
 
 
 def get_installed_version(install_dir: Path) -> str:
-    mf = install_dir / "manifest.json"
-    if not mf.is_file():
+    try:
+        mf = install_dir / "manifest.json"
+        if not mf.is_file():
+            return HOST_VERSION
+        data = json.loads(mf.read_text(encoding="utf-8"))
+        return str(data.get("version") or HOST_VERSION)
+    except (OSError, ValueError):
         return HOST_VERSION
-    data = json.loads(mf.read_text(encoding="utf-8"))
-    return str(data.get("version") or HOST_VERSION)
 
 
 def check_github_release(github_repo: str, current_version: str) -> Optional[Dict[str, Any]]:
@@ -1129,7 +1135,14 @@ def apply_zip_update(
     sha256_source: str = "",
 ) -> Dict[str, Any]:
     parse_semver(version)
-    if not install_dir or not install_dir.is_dir() or not (install_dir / "manifest.json").is_file():
+    try:
+        valid_dir = bool(install_dir and install_dir.is_dir() and (install_dir / "manifest.json").is_file())
+    except PermissionError as exc:
+        raise RuntimeError(
+            "macOS 禁止插件后台子进程访问 Chrome 内部受保护目录（拖入 ZIP 产生的 UnpackedExtensions）。"
+            "请让 Agent 执行 `redclipper update` 代为更新，或在 chrome://extensions 点击「加载已解压的扩展程序」直接加载本机常规目录。"
+        ) from exc
+    if not valid_dir:
         raise ValueError(f"无效的扩展安装目录: {install_dir}")
 
     with tempfile.TemporaryDirectory(prefix="redclipper-upd-") as tmp:
@@ -1177,7 +1190,13 @@ def apply_zip_update(
             raise RuntimeError(f"更新包版本号 ({mf_data.get('version')}) 与目标版本 ({version}) 不一致")
 
         backup_dir = tmp_path / "backup"
-        shutil.copytree(install_dir, backup_dir)
+        try:
+            shutil.copytree(install_dir, backup_dir)
+        except PermissionError as exc:
+            raise RuntimeError(
+                "macOS 禁止插件后台子进程覆写 Chrome 内部受保护目录（UnpackedExtensions）。"
+                "请让 Agent 执行 `redclipper update` 代为更新，或改用「加载已解压的扩展程序」直接加载本机常规目录。"
+            ) from exc
         try:
             for item in list(install_dir.iterdir()):
                 if item.is_dir():
@@ -1316,7 +1335,11 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
         inst_dir = Path(cfg["install_dir"]).expanduser().resolve() if cfg.get("install_dir") else None
         disk_ver = get_installed_version(inst_dir) if inst_dir else HOST_VERSION
         browser_dirs = detect_browser_extension_dirs()
-        browser_dir = browser_dirs[0]["path"] if browser_dirs else ""
+        raw_browser_dir = browser_dirs[0]["path"] if browser_dirs else ""
+        is_zip_install = "UnpackedExtensions" in raw_browser_dir
+        browser_dir = "" if is_zip_install else raw_browser_dir
+        if is_zip_install and browser_dirs[0].get("version"):
+            disk_ver = browser_dirs[0]["version"]
         return {
             "ok": True,
             "data": {
@@ -1326,6 +1349,7 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
                 "config": cfg,
                 "available_scopes": detect_available_scopes(data_dir, cfg),
                 "browser_install_dir": browser_dir,
+                "is_chrome_zip_install": is_zip_install,
                 "mode": detect_data_mode(data_dir),
                 "notes_count": len(cases_list),
                 "creators_count": len(creators_list),
