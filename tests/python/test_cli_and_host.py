@@ -147,6 +147,105 @@ class TestRedClipperCli(unittest.TestCase):
         resp_obj = json.loads(out_bytes[4 : 4 + resp_len].decode("utf-8"))
         self.assertTrue(resp_obj["ok"])
         self.assertEqual(resp_obj["data"]["config"]["data_dir"], str(self.data_dir.resolve()))
+        self.assertIn("disk_version", resp_obj["data"])
+        self.assertIsInstance(resp_obj["data"]["recent"], list)
+
+    def test_three_way_sync_lookup_recent_scope_and_ad_preserve(self) -> None:
+        inst = self.root / "ext_install"
+        inst.mkdir()
+        (inst / "manifest.json").write_text(json.dumps({"version": "0.9.9"}), encoding="utf-8")
+        cfg = self.rc.save_config(
+            {"data_dir": str(self.data_dir), "install_dir": str(inst), "default_scope": "青城 AIGC"}
+        )
+
+        # CLI import omitting --scope inherits default_scope from config.json
+        note_json = self.root / "note.json"
+        note_json.write_text(
+            json.dumps(
+                {
+                    "note_id": "6a9d6e5700000000250376aa",
+                    "url": "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376aa",
+                    "title": "普通效率文章",
+                    "content": "日常记录",
+                    "liked_count": 120,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc_code = self.rc.main(["import", "--type", "note", "--file", str(note_json), "--ad", "--brand", "示例品牌"])
+        self.assertEqual(rc_code, 0)
+
+        # ping sees disk_version and recent item
+        ping_resp = self.rc.handle_native_request({"action": "ping", "payload": {}})
+        self.assertTrue(ping_resp["ok"])
+        self.assertEqual(ping_resp["data"]["disk_version"], "0.9.9")
+        self.assertEqual(len(ping_resp["data"]["recent"]), 1)
+        self.assertEqual(ping_resp["data"]["recent"][0]["accountScope"], "青城 AIGC")
+
+        # lookup_item returns saved state including ad metadata
+        lk = self.rc.handle_native_request(
+            {
+                "action": "lookup_item",
+                "payload": {"kind": "note", "id": "6a9d6e5700000000250376aa"},
+            }
+        )
+        self.assertTrue(lk["data"]["exists"])
+        self.assertEqual(lk["data"]["accountScope"], "青城 AIGC")
+        self.assertTrue(lk["data"]["isAdSample"])
+        self.assertEqual(lk["data"]["brandName"], "示例品牌")
+
+        # Re-saving without is_ad_sample/brand_name (floating bar behavior) preserves ad metadata
+        upd = self.rc.handle_native_request(
+            {
+                "action": "save_note",
+                "payload": {
+                    "record": {
+                        "note_id": "6a9d6e5700000000250376aa",
+                        "url": "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376aa",
+                        "title": "普通效率文章（更新）",
+                        "liked_count": 200,
+                    },
+                    "account_scope": "青城 AIGC",
+                },
+            }
+        )
+        self.assertTrue(upd["ok"])
+        lk2 = self.rc.handle_native_request(
+            {"action": "lookup_item", "payload": {"kind": "note", "id": "6a9d6e5700000000250376aa"}}
+        )
+        self.assertTrue(lk2["data"]["isAdSample"])
+        self.assertEqual(lk2["data"]["brandName"], "示例品牌")
+
+        # Explicit False clears ad flag (Popup checkbox unchecked)
+        self.rc.handle_native_request(
+            {
+                "action": "save_note",
+                "payload": {
+                    "record": {
+                        "note_id": "6a9d6e5700000000250376aa",
+                        "url": "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376aa",
+                        "title": "普通效率文章（更新2）",
+                    },
+                    "account_scope": "青城 AI",
+                    "is_ad_sample": False,
+                    "brand_name": "",
+                },
+            }
+        )
+        lk3 = self.rc.handle_native_request(
+            {"action": "lookup_item", "payload": {"kind": "note", "id": "6a9d6e5700000000250376aa"}}
+        )
+        self.assertFalse(lk3["data"]["isAdSample"])
+        self.assertEqual(lk3["data"]["accountScope"], "青城 AI")
+
+        # External deletion from cases.json immediately reflects in lookup_item and list_recent
+        self.rc.atomic_json(self.data_dir / "cases.json", [])
+        lk4 = self.rc.handle_native_request(
+            {"action": "lookup_item", "payload": {"kind": "note", "id": "6a9d6e5700000000250376aa"}}
+        )
+        self.assertFalse(lk4["data"]["exists"])
+        rec_resp = self.rc.handle_native_request({"action": "list_recent", "payload": {"limit": 5}})
+        self.assertEqual(rec_resp["data"], [])
 
     def test_apply_zip_update_verifies_sha256_and_rolls_back_on_mismatch(self) -> None:
         inst = self.root / "ext_install"

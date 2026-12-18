@@ -105,13 +105,25 @@ export interface BridgeConfig {
 export interface NativeBridgeStatus {
   connected: boolean
   hostVersion?: string
+  diskVersion?: string
   extensionId?: string
   config?: BridgeConfig
   mode?: "workbench" | "folder"
   notesCount?: number
   creatorsCount?: number
+  recent?: RecentClipItem[]
   error?: string
   installHint?: string
+}
+
+export interface LookupItemResult {
+  exists: boolean
+  id: string
+  accountScope?: string
+  starred?: boolean
+  isAdSample?: boolean
+  brandName?: string
+  updatedAt?: string
 }
 
 export interface UpdateInfo {

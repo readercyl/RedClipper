@@ -30,7 +30,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-HOST_VERSION = "0.1.0"
+HOST_VERSION = "0.1.1"
 NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
 DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
@@ -284,31 +284,200 @@ def classify_scope_text(text: str, cases: List[Dict[str, Any]], creators: List[D
     return "青城 AI"
 
 
+def _parse_ts_epoch(raw: Any) -> float:
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        return parsed.timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _note_probe_key(note_id: Any = "", url: Any = "") -> Tuple[str, str, str]:
+    raw_id = str(note_id or "").strip()
+    if re.fullmatch(r"xhs:[0-9a-fA-F]{24}", raw_id):
+        nid = raw_id.split(":", 1)[1].lower()
+    elif re.fullmatch(r"[0-9a-fA-F]{24}", raw_id):
+        nid = raw_id.lower()
+    else:
+        nid = ""
+
+    clean_url = str(url or "").strip()
+    if not clean_url and nid:
+        clean_url = f"https://www.xiaohongshu.com/explore/{nid}"
+
+    if nid:
+        return nid, clean_url, f"xhs:{nid}"
+    if raw_id.startswith("url:"):
+        return "", clean_url, raw_id
+    if clean_url:
+        m = re.search(r"/(?:explore|discovery/item|red_video)/([0-9a-fA-F]{24})", clean_url)
+        if m:
+            nid = m.group(1).lower()
+            return nid, clean_url, f"xhs:{nid}"
+        return "", clean_url, "url:" + hashlib.sha256(clean_url.split("?")[0].encode("utf-8")).hexdigest()[:24]
+    return "", "", ""
+
+
+def _record_ts_str(row: Dict[str, Any], is_creator: bool = False) -> str:
+    raw = row.get("updated_at") or row.get("captured_at") or row.get("created_at")
+    if raw:
+        return str(raw)
+    if is_creator:
+        src = row.get("source")
+        if src == "航海对标账号":
+            return "2026-12-10T00:00:00+08:00"
+        if src == "个人实测":
+            return "2026-12-15T00:00:00+08:00"
+    return ""
+
+
+def _build_recent_list(
+    cases: List[Dict[str, Any]],
+    creators: List[Dict[str, Any]],
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    combined: List[Tuple[float, Dict[str, Any]]] = []
+    for row in cases:
+        if not isinstance(row, dict):
+            continue
+        ts_str = _record_ts_str(row, is_creator=False)
+        title = str(row.get("title") or row.get("content") or row.get("id") or "未命名笔记").strip()
+        combined.append(
+            (
+                _parse_ts_epoch(ts_str),
+                {
+                    "kind": "note",
+                    "id": str(row.get("id") or row.get("note_id") or ""),
+                    "title": title[:80],
+                    "subtitle": str(row.get("author") or "小红书笔记"),
+                    "url": str(row.get("url") or ""),
+                    "accountScope": str(row.get("account_scope") or ""),
+                    "savedAt": ts_str,
+                },
+            )
+        )
+    for row in creators:
+        if not isinstance(row, dict):
+            continue
+        ts_str = _record_ts_str(row, is_creator=True)
+        fans = row.get("fans_count")
+        subtitle = f"粉丝 {fans}" if fans is not None else "小红书博主"
+        title = str(row.get("name") or row.get("xhs_id") or row.get("id") or "未命名博主").strip()
+        combined.append(
+            (
+                _parse_ts_epoch(ts_str),
+                {
+                    "kind": "creator",
+                    "id": str(row.get("id") or row.get("platform_uid") or ""),
+                    "title": title[:80],
+                    "subtitle": subtitle,
+                    "url": str(row.get("profile_url") or ""),
+                    "accountScope": str(row.get("account_scope") or ""),
+                    "savedAt": ts_str,
+                },
+            )
+        )
+    combined.sort(key=lambda item: item[0], reverse=True)
+    return [item for _, item in combined[: max(1, int(limit or 8))]]
+
+
+def list_recent_items(cfg: Dict[str, Any], limit: int = 8) -> List[Dict[str, Any]]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    cases = read_json(data_dir / "cases.json", default=[])
+    creators = read_json(data_dir / "creators.json", default=[])
+    return _build_recent_list(
+        cases if isinstance(cases, list) else [],
+        creators if isinstance(creators, list) else [],
+        limit=limit,
+    )
+
+
+def lookup_item(cfg: Dict[str, Any], kind: str, item_id: str = "", url: str = "") -> Dict[str, Any]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    norm_kind = "creator" if kind == "creator" else "note"
+    clean_id = str(item_id or "").strip()
+    clean_url = str(url or "").strip()
+
+    if norm_kind == "note":
+        cases = read_json(data_dir / "cases.json", default=[])
+        cases_list = cases if isinstance(cases, list) else []
+        nid, _, probe_key = _note_probe_key(clean_id, clean_url)
+        url_base = clean_url.split("?")[0]
+        found = next(
+            (
+                row
+                for row in cases_list
+                if isinstance(row, dict)
+                and (
+                    (probe_key and row.get("id") == probe_key)
+                    or (nid and str(row.get("note_id") or "").lower() == nid)
+                    or (url_base and str(row.get("url") or "").split("?")[0] == url_base)
+                )
+            ),
+            None,
+        )
+        if not found:
+            return {"exists": False, "id": probe_key or clean_id}
+        return {
+            "exists": True,
+            "id": str(found.get("id") or probe_key or clean_id),
+            "accountScope": str(found.get("account_scope") or ""),
+            "starred": bool(found.get("starred", False)),
+            "isAdSample": bool(found.get("is_ad_sample", False)),
+            "brandName": str(found.get("brand_name") or ""),
+            "updatedAt": _record_ts_str(found, is_creator=False),
+        }
+
+    creators = read_json(data_dir / "creators.json", default=[])
+    creators_list = creators if isinstance(creators, list) else []
+    uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
+    if not uid and clean_url:
+        m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
+        if m:
+            uid = m.group(1)
+    url_base = clean_url.split("?")[0]
+    found = next(
+        (
+            row
+            for row in creators_list
+            if isinstance(row, dict)
+            and (
+                (clean_id and row.get("id") == clean_id)
+                or (uid and (row.get("platform_uid") == uid or row.get("id") == f"creator:{uid}"))
+                or (url_base and str(row.get("profile_url") or "").split("?")[0] == url_base)
+            )
+        ),
+        None,
+    )
+    probe_cid = f"creator:{uid}" if uid else clean_id
+    if not found:
+        return {"exists": False, "id": probe_cid}
+    return {
+        "exists": True,
+        "id": str(found.get("id") or probe_cid),
+        "accountScope": str(found.get("account_scope") or ""),
+        "starred": bool(found.get("starred", False)),
+        "updatedAt": _record_ts_str(found, is_creator=True),
+    }
+
+
 def normalize_note_record(
     record: Dict[str, Any],
     account_scope: str,
     existing: Optional[Dict[str, Any]] = None,
-    is_ad_sample: bool = False,
-    brand_name: str = "",
+    is_ad_sample: Optional[bool] = None,
+    brand_name: Optional[str] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    nid = str(record.get("note_id") or "").strip()
-    if nid and not re.fullmatch(r"[0-9a-fA-F]{24}", nid):
-        nid = ""
-    url = str(record.get("url") or "").strip()
-    if not url and nid:
-        url = f"https://www.xiaohongshu.com/explore/{nid.lower()}"
+    nid, url, key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
     if not url:
         raise ValueError("缺少有效的笔记链接或笔记ID")
-
-    if nid:
-        key = f"xhs:{nid.lower()}"
-    else:
-        m = re.search(r"/(?:explore|discovery/item|red_video)/([0-9a-fA-F]{24})", url)
-        if m:
-            nid = m.group(1).lower()
-            key = f"xhs:{nid}"
-        else:
-            key = "url:" + hashlib.sha256(url.split("?")[0].encode("utf-8")).hexdigest()[:24]
 
     old = dict(existing or {})
     merged = dict(old)
@@ -417,10 +586,17 @@ def normalize_note_record(
     merged.pop("account_scopes", None)
     merged.setdefault("starred", False)
     merged.setdefault("is_starter", False)
-    if is_ad_sample:
-        merged["is_ad_sample"] = True
-    if brand_name:
-        merged["brand_name"] = str(brand_name).strip()[:60]
+    if is_ad_sample is not None:
+        if is_ad_sample:
+            merged["is_ad_sample"] = True
+        else:
+            merged.pop("is_ad_sample", None)
+    if brand_name is not None:
+        b_clean = str(brand_name).strip()[:60]
+        if b_clean:
+            merged["brand_name"] = b_clean
+        else:
+            merged.pop("brand_name", None)
     merged.setdefault("source", "个人收集")
     merged.setdefault("created_at", ts)
     merged["updated_at"] = ts
@@ -524,8 +700,8 @@ def save_note_to_dir(
     cfg: Dict[str, Any],
     record: Dict[str, Any],
     scope_choice: str = "auto",
-    is_ad_sample: bool = False,
-    brand_name: str = "",
+    is_ad_sample: Optional[bool] = None,
+    brand_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     data_dir = Path(cfg["data_dir"]).expanduser().resolve()
     raw_dir = resolve_raw_dir(cfg, data_dir)
@@ -541,12 +717,7 @@ def save_note_to_dir(
             creators = []
 
         # Pre-compute key to find existing
-        nid = str(record.get("note_id") or "").strip().lower()
-        url = str(record.get("url") or "").strip()
-        probe_key = f"xhs:{nid}" if re.fullmatch(r"[0-9a-f]{24}", nid) else ""
-        if not probe_key and url:
-            m = re.search(r"/(?:explore|discovery/item|red_video)/([0-9a-fA-F]{24})", url)
-            probe_key = f"xhs:{m.group(1).lower()}" if m else "url:" + hashlib.sha256(url.split("?")[0].encode("utf-8")).hexdigest()[:24]
+        _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
 
         existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
         existing = cases[existing_idx] if existing_idx is not None else None
@@ -973,15 +1144,21 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
     if action == "ping":
         cases = read_json(data_dir / "cases.json", default=[])
         creators = read_json(data_dir / "creators.json", default=[])
+        cases_list = cases if isinstance(cases, list) else []
+        creators_list = creators if isinstance(creators, list) else []
+        inst_dir = Path(cfg["install_dir"]).expanduser().resolve() if cfg.get("install_dir") else None
+        disk_ver = get_installed_version(inst_dir) if inst_dir else HOST_VERSION
         return {
             "ok": True,
             "data": {
                 "host_version": HOST_VERSION,
+                "disk_version": disk_ver,
                 "extension_id": EXTENSION_ID,
                 "config": cfg,
                 "mode": detect_data_mode(data_dir),
-                "notes_count": len(cases) if isinstance(cases, list) else 0,
-                "creators_count": len(creators) if isinstance(creators, list) else 0,
+                "notes_count": len(cases_list),
+                "creators_count": len(creators_list),
+                "recent": _build_recent_list(cases_list, creators_list, limit=8),
             },
         }
     if action == "get_config":
@@ -989,15 +1166,37 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
     if action == "set_config":
         patch = payload.get("patch") if isinstance(payload.get("patch"), dict) else {}
         return {"ok": True, "data": save_config(patch)}
+    if action == "lookup_item":
+        res = lookup_item(
+            cfg,
+            kind=str(payload.get("kind") or "note"),
+            item_id=str(payload.get("id") or ""),
+            url=str(payload.get("url") or ""),
+        )
+        return {"ok": True, "data": res}
+    if action == "list_recent":
+        limit_val = parse_int_metric(payload.get("limit")) or 8
+        return {"ok": True, "data": list_recent_items(cfg, limit=limit_val)}
     if action == "save_note":
         record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        is_ad_arg = (
+            bool(payload.get("is_ad_sample"))
+            if "is_ad_sample" in payload and payload.get("is_ad_sample") is not None
+            else None
+        )
+        brand_arg = (
+            str(payload.get("brand_name") or "")
+            if "brand_name" in payload and payload.get("brand_name") is not None
+            else None
+        )
         res = save_note_to_dir(
             cfg,
             record,
             scope_choice=str(payload.get("account_scope") or cfg.get("default_scope") or "auto"),
-            is_ad_sample=bool(payload.get("is_ad_sample", False)),
-            brand_name=str(payload.get("brand_name") or ""),
+            is_ad_sample=is_ad_arg,
+            brand_name=brand_arg,
         )
+        res["recent"] = list_recent_items(cfg, limit=8)
         return {"ok": True, "data": res}
     if action == "save_creator":
         record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
@@ -1006,6 +1205,7 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
             record,
             scope_choice=str(payload.get("account_scope") or cfg.get("default_scope") or "auto"),
         )
+        res["recent"] = list_recent_items(cfg, limit=8)
         return {"ok": True, "data": res}
     if action == "apply_update":
         inst = Path(str(cfg.get("install_dir") or default_install_dir())).expanduser().resolve()
@@ -1080,7 +1280,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_imp.add_argument("--type", choices=("note", "creator"), required=True)
     p_imp.add_argument("--file")
     p_imp.add_argument("--stdin", action="store_true")
-    p_imp.add_argument("--scope", default="auto")
+    p_imp.add_argument("--scope", default=None)
     p_imp.add_argument("--ad", action="store_true")
     p_imp.add_argument("--brand", default="")
     p_imp.add_argument("--json", action="store_true")
@@ -1165,7 +1365,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 rows = [r for r in rows if q in json.dumps(r, ensure_ascii=False).lower()]
             rows = sorted(
                 rows,
-                key=lambda r: str(r.get("captured_at") or r.get("updated_at") or ""),
+                key=lambda r: _parse_ts_epoch(_record_ts_str(r, is_creator=(args.type == "creators"))),
                 reverse=True,
             )[: max(1, args.limit)]
             print_result(rows, args.json)
@@ -1185,15 +1385,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not records:
                 raise ValueError("未解析到有效记录")
             results = []
+            scope_choice = args.scope if args.scope is not None else str(cfg.get("default_scope") or "auto")
             for rec in records:
                 if args.type == "note":
                     results.append(
                         save_note_to_dir(
-                            cfg, rec, scope_choice=args.scope, is_ad_sample=args.ad, brand_name=args.brand
+                            cfg, rec, scope_choice=scope_choice, is_ad_sample=args.ad, brand_name=args.brand
                         )
                     )
                 else:
-                    results.append(save_creator_to_dir(cfg, rec, scope_choice=args.scope))
+                    results.append(save_creator_to_dir(cfg, rec, scope_choice=scope_choice))
             print_result({"count": len(results), "items": results}, args.json)
             return 0
 

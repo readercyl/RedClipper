@@ -13,6 +13,8 @@ import { loadPreferences } from "../shared/prefs"
 import type {
   AccountScopeChoice,
   CopyFormat,
+  LookupItemResult,
+  NativeBridgeStatus,
   PageContextSummary,
   XhsBloggerRecord,
   XhsNoteRecord
@@ -127,8 +129,8 @@ async function executeSaveAction(params: {
       type: "SAVE_NOTE",
       record,
       accountScope: scope,
-      isAdSample: Boolean(params.isAdSample),
-      brandName: params.brandName || ""
+      ...(typeof params.isAdSample === "boolean" ? { isAdSample: params.isAdSample } : {}),
+      ...(typeof params.brandName === "string" ? { brandName: params.brandName } : {})
     })) as BridgeResponse<SaveClipResult>
     if (!res?.ok) {
       throw new Error(res?.installHint ? `${res.error}（${res.installHint}）` : res?.error || "入库失败")
@@ -215,6 +217,9 @@ const SHADOW_CSS = `
   .rc-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .rc-dot { width: 8px; height: 8px; border-radius: 999px; background: #E8354D; flex-shrink: 0; }
   .rc-title { font-weight: 600; font-size: 12px; color: #17181C; white-space: nowrap; }
+  .rc-lib { font-size: 11px; padding: 2px 6px; border-radius: 5px; font-weight: 500; white-space: nowrap; }
+  .rc-lib.in { background: rgba(21,128,61,0.12); color: #15803D; }
+  .rc-lib.out { background: #F4F3EF; color: #666A73; }
   .rc-scope { display: inline-flex; background: #F4F3EF; padding: 2px; border-radius: 7px; gap: 2px; }
   .rc-scope button { border: 0; background: transparent; color: #666A73; font-size: 11px; padding: 3px 7px; border-radius: 5px; cursor: pointer; font-weight: 500; transition: background 0.16s, color 0.16s; }
   .rc-scope button.active { background: #ffffff; color: #17181C; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
@@ -246,11 +251,16 @@ class ActionBarManager {
   private hostEl: HTMLElement | null = null
   private shadow: ShadowRoot | null = null
   private selectedScope: AccountScopeChoice = "auto"
+  private scopeManual = false
+  private existsInLib = false
   private busy = false
 
   constructor() {
     void loadPreferences().then((p) => {
-      this.selectedScope = p.defaultScope
+      if (!this.scopeManual && !this.existsInLib) {
+        this.selectedScope = p.defaultScope
+        this.updateScopeButtons()
+      }
     })
   }
 
@@ -270,7 +280,73 @@ class ActionBarManager {
 
     this.unmount()
     this.currentKey = targetKey
-    this.mount(info.kind, anchor)
+    this.scopeManual = false
+    this.existsInLib = false
+    this.mount(info.kind, anchor, info.id)
+  }
+
+  public onSavedExternal(kind: "note" | "creator", _id: string, accountScope: string): void {
+    if (!this.shadow || !this.currentKey.startsWith(`${kind}:`)) return
+    this.applyLibraryState(true, accountScope)
+  }
+
+  private updateScopeButtons(): void {
+    if (!this.shadow) return
+    this.shadow.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.scope === this.selectedScope)
+    })
+  }
+
+  private applyLibraryState(exists: boolean, accountScope?: string): void {
+    if (!this.shadow) return
+    this.existsInLib = exists
+    const badge = this.shadow.querySelector("#rc-lib-badge") as HTMLElement | null
+    const saveText = this.shadow.querySelector("#rc-save-btn span") as HTMLElement | null
+    if (badge) {
+      badge.hidden = false
+      badge.className = `rc-lib ${exists ? "in" : "out"}`
+      badge.textContent = exists ? (accountScope ? `已在库 · ${accountScope}` : "已在库") : "未入库"
+    }
+    if (saveText) {
+      saveText.textContent = exists ? "更新对标" : "入对标库"
+    }
+    if (
+      exists &&
+      !this.scopeManual &&
+      (accountScope === "青城 AI" || accountScope === "青城 AIGC")
+    ) {
+      this.selectedScope = accountScope
+      this.updateScopeButtons()
+    }
+  }
+
+  private async refreshSyncState(kind: "note" | "creator", itemId: string): Promise<void> {
+    const keySnapshot = `${kind}:${itemId}`
+    try {
+      const [bridgeRes, lookupRes] = await Promise.all([
+        chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>,
+        chrome.runtime.sendMessage({
+          type: "LOOKUP_ITEM",
+          kind,
+          id: itemId,
+          url: location.href
+        }) as Promise<BridgeResponse<LookupItemResult>>
+      ])
+      if (this.currentKey !== keySnapshot || !this.shadow) return
+
+      if (bridgeRes?.ok && bridgeRes.data.connected && bridgeRes.data.config?.default_scope) {
+        const cfgScope = bridgeRes.data.config.default_scope
+        if (!this.scopeManual && !this.existsInLib) {
+          this.selectedScope = cfgScope
+          this.updateScopeButtons()
+        }
+      }
+      if (lookupRes?.ok && lookupRes.data) {
+        this.applyLibraryState(lookupRes.data.exists, lookupRes.data.accountScope)
+      }
+    } catch {
+      // Optional live status check; ignore if host unavailable
+    }
   }
 
   private findMountTarget(kind: "note" | "creator"): { el: Element; mode: "before" | "append" | "floating" } | null {
@@ -295,7 +371,11 @@ class ActionBarManager {
     this.currentKey = ""
   }
 
-  private mount(kind: "note" | "creator", anchor: { el: Element; mode: "before" | "append" | "floating" }): void {
+  private mount(
+    kind: "note" | "creator",
+    anchor: { el: Element; mode: "before" | "append" | "floating" },
+    itemId: string
+  ): void {
     const host = document.createElement("div")
     host.setAttribute(HOST_ATTR, kind)
     host.style.margin = anchor.mode === "floating" ? "0" : "8px 0"
@@ -328,6 +408,7 @@ class ActionBarManager {
         <div class="rc-left">
           <span class="rc-dot"></span>
           <span class="rc-title">${badgeLabel}</span>
+          <span class="rc-lib" id="rc-lib-badge" hidden></span>
           <div class="rc-scope" role="group" aria-label="归属账号">
             <button type="button" data-scope="auto" class="${this.selectedScope === "auto" ? "active" : ""}">自动</button>
             <button type="button" data-scope="青城 AI" class="${this.selectedScope === "青城 AI" ? "active" : ""}">AI</button>
@@ -374,6 +455,7 @@ class ActionBarManager {
     }
 
     this.bindEvents(kind)
+    void this.refreshSyncState(kind, itemId)
   }
 
   private setStatus(msg: string, tone: "ok" | "err" | "" = ""): void {
@@ -408,6 +490,7 @@ class ActionBarManager {
     scopeBtns.forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
+        this.scopeManual = true
         this.selectedScope = btn.dataset.scope as AccountScopeChoice
         scopeBtns.forEach((b) => b.classList.toggle("active", b === btn))
       })
@@ -426,6 +509,7 @@ class ActionBarManager {
       try {
         const res = await executeSaveAction({ scope: this.selectedScope })
         const verb = res.action === "added" ? "已新增入库" : "已更新入库"
+        this.applyLibraryState(true, res.accountScope)
         this.setStatus(`${verb}（${res.accountScope}）`, "ok")
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : "采集失败", "err")
@@ -526,6 +610,7 @@ chrome.runtime.onMessage.addListener(
             isAdSample: message.isAdSample,
             brandName: message.brandName
           })
+          barManager.onSavedExternal(res.kind, res.id, res.accountScope)
           sendResponse({ ok: true, data: res })
           return
         }

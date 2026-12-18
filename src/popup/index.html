@@ -27,9 +27,17 @@
         <button id="go-update" class="link-btn" type="button">前往升级</button>
       </div>
 
+      <div id="disk-reload-banner" class="update-banner reload-banner" hidden>
+        <span id="disk-reload-text">本地扩展已更新</span>
+        <button id="btn-reload-ext" class="link-btn" type="button">立即重载</button>
+      </div>
+
       <section class="card page-card">
         <div class="card-head">
-          <span id="page-kind-tag" class="tag">当前页面</span>
+          <div class="tag-group">
+            <span id="page-kind-tag" class="tag">当前页面</span>
+            <span id="page-lib-badge" class="tag lib" hidden></span>
+          </div>
           <span id="page-id-text" class="mono-quiet"></span>
         </div>
         <h2 id="page-title" class="page-title">正在识别当前标签页…</h2>
