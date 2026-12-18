@@ -217,49 +217,53 @@ async function executeCopyAction(params: {
 
 const SHADOW_CSS = `
   :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
-  .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(232,53,77,0.22); box-shadow: 0 3px 12px rgba(0,0,0,0.06); color: #17181C; font-size: 12px; line-height: 1.4; box-sizing: border-box; flex-wrap: wrap; }
-  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: min(460px, calc(100vw - 32px)); box-shadow: 0 10px 28px rgba(0,0,0,0.16); }
-  .rc-wrap.collapsed { padding: 5px 10px; border-radius: 999px; cursor: pointer; }
-  .rc-wrap.collapsed .rc-scope, .rc-wrap.collapsed .rc-actions, .rc-wrap.collapsed .rc-status { display: none !important; }
-  .rc-dock { position: fixed; top: 14px; right: 20px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
-  .rc-dock-pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 999px; background: #ffffff; color: #17181C; border: 1px solid rgba(232,53,77,0.28); box-shadow: 0 8px 24px rgba(0,0,0,0.14); font-size: 12px; cursor: pointer; }
-  .rc-dock-pill:hover { border-color: #E8354D; box-shadow: 0 10px 28px rgba(232,53,77,0.18); }
+  .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 4px 6px; border-radius: 999px; background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); border: 1px solid rgba(232,53,77,0.22); box-shadow: 0 3px 12px rgba(0,0,0,0.06); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
+  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 8px 22px rgba(0,0,0,0.14); }
+  .rc-wrap.collapsed { padding: 4px 9px; border-radius: 999px; cursor: pointer; }
+  .rc-wrap:not(.collapsed) .rc-title { display: none; }
+  .rc-wrap.collapsed .rc-scope-wrap, .rc-wrap.collapsed .rc-actions, .rc-wrap.collapsed .rc-status { display: none !important; }
+  .rc-dock { position: fixed; top: 12px; right: 20px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+  .rc-dock-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); color: #17181C; border: 1px solid rgba(232,53,77,0.28); box-shadow: 0 6px 18px rgba(0,0,0,0.12); font-size: 11px; cursor: pointer; }
+  .rc-dock-pill:hover { border-color: #E8354D; box-shadow: 0 8px 22px rgba(232,53,77,0.18); }
   .rc-dock-brand { font-weight: 700; color: #17181C; }
   .rc-dock-sub { font-size: 11px; color: #666A73; }
   .rc-dock-sub.ok { color: #15803D; font-weight: 500; }
-  .rc-dock-card { width: 290px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 12px; box-shadow: 0 14px 36px rgba(0,0,0,0.18); padding: 10px 12px; color: #17181C; font-size: 12px; display: none; }
+  .rc-dock-card { pointer-events: auto; width: 264px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 11px; box-shadow: 0 12px 30px rgba(0,0,0,0.16); padding: 9px 10px; color: #17181C; font-size: 12px; display: none; }
   .rc-dock-card.open { display: block; }
-  .rc-dock-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-weight: 600; }
-  .rc-dock-hint { margin: 0 0 8px; font-size: 11px; color: #666A73; line-height: 1.45; }
-  .rc-dock-recent { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; max-height: 132px; overflow-y: auto; }
-  .rc-dock-item { padding: 5px 7px; border-radius: 7px; background: #F7F6F2; font-size: 11px; color: #17181C; text-decoration: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rc-dock-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; font-weight: 600; }
+  .rc-dock-hint { margin: 0 0 7px; font-size: 11px; color: #666A73; line-height: 1.45; }
+  .rc-dock-recent { display: flex; flex-direction: column; gap: 4px; margin-bottom: 7px; max-height: 126px; overflow-y: auto; }
+  .rc-dock-item { padding: 4px 7px; border-radius: 6px; background: #F7F6F2; font-size: 11px; color: #17181C; text-decoration: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .rc-dock-item:hover { background: #EFECE6; }
   .rc-dock-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .rc-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
-  .rc-dot { width: 8px; height: 8px; border-radius: 999px; background: #E8354D; flex-shrink: 0; }
-  .rc-title { font-weight: 600; font-size: 12px; color: #17181C; white-space: nowrap; }
-  .rc-lib { font-size: 11px; padding: 2px 6px; border-radius: 5px; font-weight: 500; white-space: nowrap; }
+  .rc-dock-foot .rc-btn { height: 25px; padding: 0 10px; border-radius: 7px; }
+  .rc-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: nowrap; }
+  .rc-dot { width: 7px; height: 7px; border-radius: 999px; background: #E8354D; flex-shrink: 0; }
+  .rc-title { font-weight: 600; font-size: 11px; color: #17181C; white-space: nowrap; }
+  .rc-lib { font-size: 11px; padding: 2px 6px; border-radius: 999px; font-weight: 500; white-space: nowrap; line-height: 1.2; }
   .rc-lib.in { background: rgba(21,128,61,0.12); color: #15803D; }
   .rc-lib.out { background: #F4F3EF; color: #666A73; }
-  .rc-scope { display: inline-flex; background: #F4F3EF; padding: 2px; border-radius: 7px; gap: 2px; }
-  .rc-scope button { border: 0; background: transparent; color: #666A73; font-size: 11px; padding: 3px 7px; border-radius: 5px; cursor: pointer; font-weight: 500; transition: background 0.16s, color 0.16s; }
-  .rc-scope button.active { background: #ffffff; color: #17181C; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
-  .rc-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .rc-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 500; cursor: pointer; border: 1px solid rgba(23,24,28,0.14); background: #ffffff; color: #17181C; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap; }
+  .rc-scope-wrap { position: relative; display: inline-flex; }
+  .rc-scope-btn { border: 0; background: #F4F3EF; color: #17181C; font-size: 11px; height: 22px; padding: 0 7px; border-radius: 999px; cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+  .rc-scope-btn:hover { background: #EAE7DF; }
+  .rc-scope-menu { left: 0; right: auto; min-width: 112px; }
+  .rc-scope-menu button.active { background: rgba(232,53,77,0.08); color: #E8354D; font-weight: 600; }
+  .rc-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  .rc-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 500; cursor: pointer; border: 1px solid rgba(23,24,28,0.14); background: #ffffff; color: #17181C; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap; box-sizing: border-box; }
   .rc-btn:hover { background: #F7F6F2; }
   .rc-btn:disabled { opacity: 0.6; cursor: not-allowed; }
   .rc-btn-primary { background: #E8354D; border-color: #E8354D; color: #ffffff; }
   .rc-btn-primary:hover { background: #D42941; border-color: #D42941; }
   .rc-split { position: relative; display: inline-flex; }
   .rc-split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-  .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 6px; }
-  .rc-icon-btn { width: 28px; padding: 0; justify-content: center; color: #666A73; }
-  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 176px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 9px; box-shadow: 0 10px 24px rgba(0,0,0,0.14); padding: 4px; z-index: 2147483645; display: none; }
+  .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 5px; }
+  .rc-icon-btn { width: 22px; padding: 0; justify-content: center; color: #666A73; }
+  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 168px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 9px; box-shadow: 0 10px 24px rgba(0,0,0,0.14); padding: 4px; z-index: 2147483645; display: none; }
   .rc-menu.open { display: block; }
   .rc-menu-group { font-size: 10px; color: #8A8F99; padding: 5px 8px 3px; }
   .rc-menu button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #17181C; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
   .rc-menu button:hover { background: #F4F3EF; }
-  .rc-status { width: 100%; display: none; align-items: center; gap: 5px; font-size: 11px; padding-top: 2px; }
+  .rc-status { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 32px)); display: none; align-items: center; gap: 5px; font-size: 11px; padding: 4px 10px; border-radius: 999px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); box-shadow: 0 6px 18px rgba(0,0,0,0.12); z-index: 2147483644; }
   .rc-status.show { display: flex; }
   .rc-status.ok { color: #15803D; }
   .rc-status.err { color: #B91C1C; }
@@ -268,7 +272,20 @@ const SHADOW_CSS = `
 `
 
 function shortScopeLabel(scope: string): string {
-  return scope.replace(/^青城\s*/, "") || scope
+  return scope === "auto" ? "自动" : scope.replace(/^青城\s*/, "") || scope
+}
+
+function isEventInside(event: Event, targets: Array<EventTarget | null>): boolean {
+  const valid = targets.filter((t): t is EventTarget => t !== null)
+  if (valid.length === 0) return false
+  const path = typeof event.composedPath === "function" ? event.composedPath() : []
+  for (const target of valid) {
+    if (path.includes(target)) return true
+    if (target instanceof Node && event.target instanceof Node && target.contains(event.target)) {
+      return true
+    }
+  }
+  return false
 }
 
 class ActionBarManager {
@@ -284,6 +301,8 @@ class ActionBarManager {
   private existsInLib = false
   private dockOpen = false
   private busy = false
+  private outsideAbort: AbortController | null = null
+  private statusTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor() {
     void loadPreferences().then((p) => {
@@ -350,27 +369,33 @@ class ActionBarManager {
 
   private renderScopeButtons(): void {
     if (!this.shadow) return
-    const group = this.shadow.querySelector(".rc-scope") as HTMLElement | null
-    if (!group) return
-    group.innerHTML = [
-      `<button type="button" data-scope="auto" class="${this.selectedScope === "auto" ? "active" : ""}">自动</button>`,
+    const menu = this.shadow.querySelector("#rc-scope-menu") as HTMLElement | null
+    if (!menu) return
+    menu.innerHTML = [
+      `<button type="button" data-scope="auto" class="${this.selectedScope === "auto" ? "active" : ""}">自动判断</button>`,
       ...this.availableScopes.map(
         (sc) =>
-          `<button type="button" data-scope="${this.escapeHtml(sc)}" class="${this.selectedScope === sc ? "active" : ""}">${this.escapeHtml(shortScopeLabel(sc))}</button>`
+          `<button type="button" data-scope="${this.escapeHtml(sc)}" class="${this.selectedScope === sc ? "active" : ""}">${this.escapeHtml(sc)}</button>`
       )
     ].join("")
-    group.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
+    menu.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation()
         this.scopeManual = true
         this.selectedScope = (btn.dataset.scope || "auto") as AccountScopeChoice
         this.updateScopeButtons()
+        menu.classList.remove("open")
       })
     })
+    this.updateScopeButtons()
   }
 
   private updateScopeButtons(): void {
     if (!this.shadow) return
+    const label = this.shadow.querySelector("#rc-scope-label") as HTMLElement | null
+    if (label) {
+      label.textContent = shortScopeLabel(this.selectedScope)
+    }
     this.shadow.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.scope === this.selectedScope)
     })
@@ -380,14 +405,19 @@ class ActionBarManager {
     if (!this.shadow) return
     this.existsInLib = exists
     const badge = this.shadow.querySelector("#rc-lib-badge") as HTMLElement | null
+    const saveBtn = this.shadow.querySelector("#rc-save-btn") as HTMLButtonElement | null
     const saveText = this.shadow.querySelector("#rc-save-btn span") as HTMLElement | null
     if (badge) {
       badge.hidden = false
       badge.className = `rc-lib ${exists ? "in" : "out"}`
-      badge.textContent = exists ? (accountScope ? `已在库 · ${accountScope}` : "已在库") : "未入库"
+      badge.textContent = exists ? "已在库" : "未入库"
+      badge.title = exists && accountScope ? `已在库 · ${accountScope}` : exists ? "已在库" : "尚未存入对标库"
     }
     if (saveText) {
       saveText.textContent = exists ? "更新对标" : "入对标库"
+    }
+    if (saveBtn) {
+      saveBtn.title = exists ? "重新抓取并更新对标库记录" : "采集并存入本地对标库"
     }
     if (exists && !this.scopeManual && accountScope && this.availableScopes.includes(accountScope)) {
       this.selectedScope = accountScope as AccountScopeChoice
@@ -468,6 +498,81 @@ class ActionBarManager {
     }
   }
 
+  private closeDockCard(): void {
+    if (!this.dockOpen) return
+    this.dockOpen = false
+    this.shadow?.querySelector("#rc-dock-card")?.classList.remove("open")
+  }
+
+  private bindOutsideDismiss(
+    rules: Array<{ getTargets: () => Array<EventTarget | null>; onOutside: () => void }>
+  ): void {
+    this.outsideAbort?.abort()
+    const controller = new AbortController()
+    this.outsideAbort = controller
+    const { signal } = controller
+    let pointerDownHits = rules.map(() => false)
+    let resetTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearTimer = () => {
+      if (resetTimer) {
+        clearTimeout(resetTimer)
+        resetTimer = null
+      }
+    }
+    signal.addEventListener("abort", clearTimer, { once: true })
+
+    window.addEventListener(
+      "pointerdown",
+      (e) => {
+        clearTimer()
+        pointerDownHits = rules.map((rule) => {
+          const inside = isEventInside(e, rule.getTargets())
+          if (!inside) rule.onOutside()
+          return inside
+        })
+      },
+      { capture: true, passive: true, signal }
+    )
+
+    const scheduleReset = () => {
+      clearTimer()
+      resetTimer = setTimeout(() => {
+        resetTimer = null
+        pointerDownHits = rules.map(() => false)
+      }, 100)
+    }
+
+    window.addEventListener("pointerup", scheduleReset, { capture: true, passive: true, signal })
+    window.addEventListener("pointercancel", scheduleReset, { capture: true, passive: true, signal })
+
+    window.addEventListener(
+      "click",
+      (e) => {
+        clearTimer()
+        rules.forEach((rule, idx) => {
+          const wasDownInside = pointerDownHits[idx]
+          pointerDownHits[idx] = false
+          if (wasDownInside) return
+          if (!isEventInside(e, rule.getTargets())) {
+            rule.onOutside()
+          }
+        })
+      },
+      { capture: true, passive: true, signal }
+    )
+
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key === "Escape") {
+          rules.forEach((rule) => rule.onOutside())
+        }
+      },
+      { capture: true, passive: true, signal }
+    )
+  }
+
   private mountDock(): void {
     const host = document.createElement("div")
     host.setAttribute(HOST_ATTR, "dock")
@@ -489,7 +594,7 @@ class ActionBarManager {
             <span>RedClipper · 对标采集助手</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动展开「入对标库 / 复制全部字段」操作条。</p>
+          <p class="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动显示采集与复制胶囊。</p>
           <div class="rc-dock-recent" id="rc-dock-recent"></div>
           <div class="rc-dock-foot">
             <button type="button" class="rc-btn" id="rc-dock-refresh">刷新同步</button>
@@ -499,16 +604,17 @@ class ActionBarManager {
       </div>
     `
     document.body.appendChild(host)
-    shadow.querySelector("#rc-dock-pill")?.addEventListener("click", (e) => {
+    const pill = shadow.querySelector("#rc-dock-pill") as HTMLElement | null
+    const card = shadow.querySelector("#rc-dock-card") as HTMLElement | null
+    pill?.addEventListener("click", (e) => {
       e.stopPropagation()
       this.dockOpen = !this.dockOpen
-      shadow.querySelector("#rc-dock-card")?.classList.toggle("open", this.dockOpen)
+      card?.classList.toggle("open", this.dockOpen)
       if (this.dockOpen) void this.refreshDockState()
     })
     shadow.querySelector("#rc-dock-close")?.addEventListener("click", (e) => {
       e.stopPropagation()
-      this.dockOpen = false
-      shadow.querySelector("#rc-dock-card")?.classList.remove("open")
+      this.closeDockCard()
     })
     shadow.querySelector("#rc-dock-refresh")?.addEventListener("click", (e) => {
       e.stopPropagation()
@@ -516,8 +622,15 @@ class ActionBarManager {
     })
     shadow.querySelector("#rc-dock-opt")?.addEventListener("click", (e) => {
       e.stopPropagation()
+      this.closeDockCard()
       void chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" })
     })
+    this.bindOutsideDismiss([
+      {
+        getTargets: () => [card, pill],
+        onOutside: () => this.closeDockCard()
+      }
+    ])
     void this.refreshDockState()
   }
 
@@ -527,6 +640,13 @@ class ActionBarManager {
   }
 
   private unmount(): void {
+    this.outsideAbort?.abort()
+    this.outsideAbort = null
+    if (this.statusTimer) {
+      clearTimeout(this.statusTimer)
+      this.statusTimer = null
+    }
+    this.dockOpen = false
     document.querySelectorAll(`[${HOST_ATTR}]`).forEach((el) => el.remove())
     this.hostEl = null
     this.shadow = null
@@ -562,30 +682,36 @@ class ActionBarManager {
             { key: "desc", label: "复制博主简介" }
           ]
 
-    const copyLabel = kind === "note" ? "复制笔记信息" : "复制博主信息"
+    const copyTitle = kind === "note" ? "复制全部笔记字段" : "复制全部博主字段"
     const badgeLabel = kind === "note" ? "RedClipper · 笔记" : "RedClipper · 博主"
 
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
-      <div class="rc-wrap ${anchor.mode === "floating" ? "floating" : ""}">
+      <div class="rc-wrap ${anchor.mode === "floating" ? "floating" : ""}" title="${badgeLabel}">
         <div class="rc-left">
           <span class="rc-dot"></span>
           <span class="rc-title">${badgeLabel}</span>
           <span class="rc-lib" id="rc-lib-badge" hidden></span>
-          <div class="rc-scope" role="group" aria-label="归属账号"></div>
+          <div class="rc-scope-wrap">
+            <button type="button" class="rc-scope-btn" id="rc-scope-btn" title="选择归属账号" aria-label="归属账号">
+              <span id="rc-scope-label">${shortScopeLabel(this.selectedScope)}</span>
+              ${iconChevronDown(11)}
+            </button>
+            <div class="rc-menu rc-scope-menu" id="rc-scope-menu"></div>
+          </div>
         </div>
         <div class="rc-actions">
-          <button type="button" class="rc-btn rc-btn-primary" id="rc-save-btn">
-            ${iconBookmarkPlus(14)}
+          <button type="button" class="rc-btn rc-btn-primary" id="rc-save-btn" title="采集并存入本地对标库">
+            ${iconBookmarkPlus(12)}
             <span>入对标库</span>
           </button>
           <div class="rc-split">
-            <button type="button" class="rc-btn rc-split-main" id="rc-copy-btn">
-              ${iconCopy(14)}
-              <span>${copyLabel}</span>
+            <button type="button" class="rc-btn rc-split-main" id="rc-copy-btn" title="${copyTitle}">
+              ${iconCopy(12)}
+              <span>复制</span>
             </button>
-            <button type="button" class="rc-btn rc-split-arrow" id="rc-menu-btn" aria-label="更多复制选项">
-              ${iconChevronDown(13)}
+            <button type="button" class="rc-btn rc-split-arrow" id="rc-menu-btn" aria-label="更多复制选项" title="切换导出格式或复制单个字段">
+              ${iconChevronDown(11)}
             </button>
             <div class="rc-menu" id="rc-menu">
               <div class="rc-menu-group">导出格式</div>
@@ -598,9 +724,9 @@ class ActionBarManager {
             </div>
           </div>
           <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 RedClipper 设置" aria-label="设置">
-            ${iconSettings(14)}
+            ${iconSettings(12)}
           </button>
-          <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起/展开" aria-label="收起">
+          <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起为迷你胶囊" aria-label="收起">
             −
           </button>
         </div>
@@ -618,14 +744,24 @@ class ActionBarManager {
   private setStatus(msg: string, tone: "ok" | "err" | "" = ""): void {
     const el = this.shadow?.querySelector("#rc-status") as HTMLElement | null
     if (!el) return
+    if (this.statusTimer) {
+      clearTimeout(this.statusTimer)
+      this.statusTimer = null
+    }
     if (!msg) {
       el.className = "rc-status"
       el.innerHTML = ""
       return
     }
-    const icon = tone === "ok" ? iconCheck(13) : tone === "err" ? iconAlertCircle(13) : iconLoader(13)
+    const icon = tone === "ok" ? iconCheck(12) : tone === "err" ? iconAlertCircle(12) : iconLoader(12)
     el.className = `rc-status show ${tone}`
     el.innerHTML = `${icon}<span>${this.escapeHtml(msg)}</span>`
+    if (tone) {
+      this.statusTimer = setTimeout(() => {
+        this.statusTimer = null
+        this.setStatus("")
+      }, tone === "ok" ? 2600 : 4500)
+    }
   }
 
   private escapeHtml(s: string): string {
@@ -643,14 +779,14 @@ class ActionBarManager {
   private bindEvents(kind: "note" | "creator"): void {
     if (!this.shadow) return
     const menu = this.shadow.querySelector("#rc-menu") as HTMLElement | null
-    const scopeBtns = this.shadow.querySelectorAll<HTMLButtonElement>("[data-scope]")
-    scopeBtns.forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation()
-        this.scopeManual = true
-        this.selectedScope = btn.dataset.scope as AccountScopeChoice
-        scopeBtns.forEach((b) => b.classList.toggle("active", b === btn))
-      })
+    const menuBtn = this.shadow.querySelector("#rc-menu-btn") as HTMLElement | null
+    const scopeMenu = this.shadow.querySelector("#rc-scope-menu") as HTMLElement | null
+    const scopeBtn = this.shadow.querySelector("#rc-scope-btn") as HTMLElement | null
+
+    scopeBtn?.addEventListener("click", (e) => {
+      e.stopPropagation()
+      menu?.classList.remove("open")
+      scopeMenu?.classList.toggle("open")
     })
 
     this.shadow.querySelector("#rc-opt-btn")?.addEventListener("click", (e) => {
@@ -661,6 +797,8 @@ class ActionBarManager {
     const wrap = this.shadow.querySelector(".rc-wrap") as HTMLElement | null
     this.shadow.querySelector("#rc-min-btn")?.addEventListener("click", (e) => {
       e.stopPropagation()
+      menu?.classList.remove("open")
+      scopeMenu?.classList.remove("open")
       wrap?.classList.add("collapsed")
     })
     wrap?.addEventListener("click", () => {
@@ -707,8 +845,9 @@ class ActionBarManager {
       void runCopy({})
     })
 
-    this.shadow.querySelector("#rc-menu-btn")?.addEventListener("click", (e) => {
+    menuBtn?.addEventListener("click", (e) => {
       e.stopPropagation()
+      scopeMenu?.classList.remove("open")
       menu?.classList.toggle("open")
     })
 
@@ -726,13 +865,16 @@ class ActionBarManager {
       })
     })
 
-    document.addEventListener(
-      "click",
-      () => {
-        menu?.classList.remove("open")
+    this.bindOutsideDismiss([
+      {
+        getTargets: () => [menu, menuBtn],
+        onOutside: () => menu?.classList.remove("open")
       },
-      { passive: true }
-    )
+      {
+        getTargets: () => [scopeMenu, scopeBtn],
+        onOutside: () => scopeMenu?.classList.remove("open")
+      }
+    ])
   }
 }
 
