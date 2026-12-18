@@ -136,4 +136,72 @@ describe("xhs-extract", () => {
     expect(blogger.college_tag).toBe("示例大学")
     expect(blogger.note_count).toBe(88)
   })
+
+  it("extracts camelCase __INITIAL_STATE__ note covers, video streams, ipLocation, and blogger fields", () => {
+    const camelNote = {
+      noteId: "6adda229000000002403629e",
+      type: "video",
+      title: "5个神级Skill，装完Codex直接开挂！",
+      desc: "实操 #Codex[话题]#",
+      time: 1792909865000,
+      lastUpdateTime: 1792910000000,
+      ipLocation: "广东",
+      interactInfo: {
+        likedCount: "2万",
+        collectedCount: "4万",
+        commentCount: "617",
+        shareCount: "4714"
+      },
+      user: {
+        userId: "67470b570000000001000e8f",
+        nickname: "老麦不废话",
+        xsecToken: "tok_camel"
+      },
+      imageList: [
+        {
+          urlDefault: "http://sns-webpic-qc.xhscdn.com/20261218/abc/1040g008abc!nd_dft_wlteh_jpg_3",
+          infoList: [{ imageScene: "WB_DFT", url: "http://sns-webpic-qc.xhscdn.com/20261218/abc/1040g008abc!nd_dft_wlteh_jpg_3" }]
+        }
+      ],
+      video: {
+        consumer: { originVideoKey: "stream/camel-video-key" },
+        capa: { duration: 122 },
+        media: {
+          stream: {
+            h264: [{ masterUrl: "https://sns-video-bd.xhscdn.com/fallback.mp4", width: 1080, height: 1920, audioBitrate: 128 }]
+          }
+        }
+      }
+    }
+    const camelBlogger = {
+      basicInfo: {
+        nickname: "老麦不废话",
+        redId: "laomai_ai",
+        desc: "专注AI提效",
+        ipLocation: "广东",
+        gender: 0
+      },
+      interactions: [
+        { type: "fans", count: "5.2万" },
+        { type: "interaction", count: "20万" }
+      ],
+      tags: [{ tagType: "profession", name: "产品经理" }]
+    }
+
+    const res = extractNoteRecord({
+      rawNote: camelNote,
+      rawBlogger: camelBlogger,
+      noteId: "6adda229000000002403629e",
+      pageUrl: "https://www.xiaohongshu.com/explore/6adda229000000002403629e"
+    })
+
+    expect(res.note_cover).toBe("https://sns-img-bd.xhscdn.com/1040g008abc?imageView2/format/jpg")
+    expect(res.video_play_url).toBe("https://sns-video-bd.xhscdn.com/stream/camel-video-key")
+    expect(res.ip_location).toBe("广东")
+    expect(res.update_time).toBe(1792910000000)
+    expect(res["user.red_id"]).toBe("laomai_ai")
+    expect(res["user.fans_count"]).toBe(52000)
+    expect(res["user.interaction_count"]).toBe(200000)
+    expect(res["user.desc"]).toBe("专注AI提效")
+  })
 })

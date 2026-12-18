@@ -29,6 +29,46 @@ export function unwrapVueState<T = unknown>(input: T, seen = new WeakMap<object,
   return out as T
 }
 
+function toSnakeKey(key: string): string {
+  if (!/^[A-Za-z0-9_]+$/.test(key)) return key
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .toLowerCase()
+}
+
+/** Recursively normalize camelCase keys (like XHS __INITIAL_STATE__) to snake_case. */
+export function normalizeKeysToSnakeCase<T = unknown>(
+  input: T,
+  seen = new WeakMap<object, unknown>()
+): T {
+  const unwrapped = unwrapVueState(input)
+  if (unwrapped === null || typeof unwrapped !== "object") return unwrapped
+  const obj = unwrapped as Record<string, unknown>
+  if (seen.has(obj)) return seen.get(obj) as T
+  if (Array.isArray(obj)) {
+    const arr: unknown[] = []
+    seen.set(obj, arr)
+    for (const item of obj) arr.push(normalizeKeysToSnakeCase(item, seen))
+    return arr as unknown as T
+  }
+  const out: Record<string, unknown> = {}
+  seen.set(obj, out)
+  for (const [rawKey, val] of Object.entries(obj)) {
+    const normalizedVal = normalizeKeysToSnakeCase(val, seen)
+    const snake = toSnakeKey(rawKey)
+    if (
+      !(snake in out) ||
+      out[snake] === undefined ||
+      out[snake] === null ||
+      out[snake] === ""
+    ) {
+      out[snake] = normalizedVal
+    }
+  }
+  return out as T
+}
+
 export function parseCountValue(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === "") return null
   if (typeof raw === "number") return Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : null
@@ -78,16 +118,19 @@ export function extractTopicsFromText(desc: string): string[] {
 
 export function buildXhsImageUrl(img: Record<string, unknown> | null | undefined, format = "jpg"): string {
   if (!img || typeof img !== "object") return ""
-  const infoList = Array.isArray(img.info_list) ? (img.info_list as Array<Record<string, unknown>>) : []
-  const rawUrl =
-    String(
-      img.url_default ||
-        img.url ||
-        img.url_pre ||
-        img.url_large ||
-        (infoList[0] && infoList[0].url) ||
-        ""
-    ).trim()
+  const norm = normalizeKeysToSnakeCase(img) as Record<string, unknown>
+  const infoList = Array.isArray(norm.info_list) ? (norm.info_list as Array<Record<string, unknown>>) : []
+  const dftInfo = infoList.find((x) => x && x.image_scene === "WB_DFT" && typeof x.url === "string" && x.url.trim())
+  const rawUrl = String(
+    norm.url_default ||
+      norm.url ||
+      norm.url_pre ||
+      norm.url_large ||
+      norm.url_size_large ||
+      (dftInfo && dftInfo.url) ||
+      (infoList[0] && infoList[0].url) ||
+      ""
+  ).trim()
   if (!rawUrl) return ""
   try {
     const parsed = new URL(rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl)
@@ -116,15 +159,16 @@ function qualityRank(width: number, height: number): string {
   return "4K"
 }
 
-export function extractVideoStreams(video: Record<string, unknown> | null | undefined): {
+export function extractVideoStreams(videoInput: Record<string, unknown> | null | undefined): {
   originUrl: string
   bestUrl: string
   duration: number | null
   subtitleUrl: string
 } {
-  if (!video || typeof video !== "object") {
+  if (!videoInput || typeof videoInput !== "object") {
     return { originUrl: "", bestUrl: "", duration: null, subtitleUrl: "" }
   }
+  const video = normalizeKeysToSnakeCase(videoInput) as Record<string, unknown>
   const consumer = (video.consumer || {}) as Record<string, unknown>
   const originKey = typeof consumer.origin_video_key === "string" ? consumer.origin_video_key.trim() : ""
   const originUrl = originKey ? `${VIDEO_HOSTS[0]}/${originKey}` : ""
@@ -134,7 +178,7 @@ export function extractVideoStreams(video: Record<string, unknown> | null | unde
     try {
       const parsed = JSON.parse(video.media_v2) as unknown
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        mediaV2 = parsed as Record<string, unknown>
+        mediaV2 = normalizeKeysToSnakeCase(parsed) as Record<string, unknown>
       }
     } catch {
       mediaV2 = undefined
@@ -276,7 +320,7 @@ export function extractBloggerRecord(params: {
   searchKeywords?: string[]
   collectedAt?: number
 }): XhsBloggerRecord {
-  const data = unwrapVueState(params.rawBlogger || {}) as Record<string, unknown>
+  const data = normalizeKeysToSnakeCase(params.rawBlogger || {}) as Record<string, unknown>
   const basic = (data.basic_info || data.basicInfo || data) as Record<string, unknown>
   const interactions = Array.isArray(data.interactions)
     ? (data.interactions as Array<Record<string, unknown>>)
@@ -345,7 +389,7 @@ export function extractNoteRecord(params: {
   videoTranscript?: string
   collectedAt?: number
 }): XhsNoteRecord {
-  const note = unwrapVueState(params.rawNote || {}) as Record<string, unknown>
+  const note = normalizeKeysToSnakeCase(params.rawNote || {}) as Record<string, unknown>
   const user = (note.user || {}) as Record<string, unknown>
   const interact = (note.interact_info || note.interactInfo || {}) as Record<string, unknown>
   const imageList = Array.isArray(note.image_list)
