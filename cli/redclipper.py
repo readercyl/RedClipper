@@ -7,6 +7,7 @@ Pure Python 3 stdlib (zero third-party runtime dependencies).
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import csv
 import datetime as dt
@@ -30,7 +31,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-HOST_VERSION = "0.1.2"
+HOST_VERSION = "0.1.3"
 NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
 DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
@@ -144,23 +145,33 @@ def _merge_preferences(base: Any, patch: Any) -> Dict[str, Any]:
 
 
 def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None) -> List[str]:
-    cfg_file = data_dir / "config.json"
     found: List[str] = []
+    cfg_file = data_dir / "config.json"
     if cfg_file.is_file():
         try:
             wb = json.loads(cfg_file.read_text(encoding="utf-8"))
-            accounts = wb.get("accounts") if isinstance(wb, dict) else None
-            if isinstance(accounts, list):
-                for item in accounts:
-                    name = ""
-                    if isinstance(item, str):
-                        name = item.strip()
-                    elif isinstance(item, dict):
-                        name = str(item.get("name") or item.get("scope") or item.get("label") or "").strip()
+            raw_scopes = wb.get("account_scopes") if isinstance(wb, dict) else None
+            if isinstance(raw_scopes, list):
+                for item in raw_scopes:
+                    name = str(item or "").strip()
                     if name and name not in found:
                         found.append(name)
         except Exception:
             pass
+    if not found:
+        store_py = data_dir.parent / "app" / "store.py"
+        if store_py.is_file():
+            try:
+                m = re.search(r"^\s*VALID_SCOPES\s*=\s*(\([^\)]+\)|\[[^\]]+\])", store_py.read_text(encoding="utf-8"), re.MULTILINE)
+                if m:
+                    parsed = ast.literal_eval(m.group(1))
+                    if isinstance(parsed, (list, tuple)):
+                        for item in parsed:
+                            name = str(item or "").strip()
+                            if name and name not in found:
+                                found.append(name)
+            except Exception:
+                pass
     if cfg and isinstance(cfg.get("available_scopes"), list):
         for s in cfg["available_scopes"]:
             v = str(s or "").strip()
