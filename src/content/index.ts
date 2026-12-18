@@ -24,6 +24,8 @@ import { normalizeXhsIdFromUrl } from "../shared/xhs-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 const HOST_ATTR = "data-redclipper-bar"
+let syncTimer: ReturnType<typeof setTimeout> | null = null
+let lastUrl = location.href
 
 interface PendingBridgeCall {
   resolve: (data: unknown) => void
@@ -38,6 +40,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   const msg = event.data as Record<string, unknown> | null
   if (!msg || msg.channel !== CHANNEL || msg.direction !== "to-isolated") return
   if (msg.event === "URL_CHANGE") {
+    lastUrl = location.href
     scheduleSync(true)
     return
   }
@@ -286,6 +289,9 @@ class ActionBarManager {
   private busy = false
   private outsideAbort: AbortController | null = null
   private statusTimer: ReturnType<typeof setTimeout> | null = null
+  private bridgeMetaLoadedAt = 0
+  private lastRefreshAt = 0
+  private refreshInFlight = false
 
   constructor() {
     void loadPreferences().then((p) => {
@@ -336,8 +342,11 @@ class ActionBarManager {
     this.mount(info.kind, anchor, info.id)
   }
 
-  public refreshCurrentState(): void {
+  public refreshCurrentState(force = false): void {
     if (!this.shadow || !this.hostEl?.isConnected) return
+    const now = Date.now()
+    if (!force && (this.refreshInFlight || now - this.lastRefreshAt < 4000)) return
+    this.lastRefreshAt = now
     if (this.currentMode === "dock") {
       void this.refreshDockState()
     } else if (this.lastKind === "note" || this.lastKind === "creator") {
@@ -410,19 +419,23 @@ class ActionBarManager {
 
   private async refreshSyncState(kind: "note" | "creator", itemId: string): Promise<void> {
     const keySnapshot = `${kind}:${itemId}`
+    this.refreshInFlight = true
     try {
-      const [bridgeRes, lookupRes] = await Promise.all([
-        chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>,
-        chrome.runtime.sendMessage({
-          type: "LOOKUP_ITEM",
-          kind,
-          id: itemId,
-          url: location.href
-        }) as Promise<BridgeResponse<LookupItemResult>>
-      ])
+      const needBridgeMeta = Date.now() - this.bridgeMetaLoadedAt > 60000
+      const bridgePromise = needBridgeMeta
+        ? (chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>)
+        : Promise.resolve(null)
+      const lookupPromise = chrome.runtime.sendMessage({
+        type: "LOOKUP_ITEM",
+        kind,
+        id: itemId,
+        url: location.href
+      }) as Promise<BridgeResponse<LookupItemResult>>
+      const [bridgeRes, lookupRes] = await Promise.all([bridgePromise, lookupPromise])
       if (this.currentKey !== keySnapshot || !this.shadow) return
 
       if (bridgeRes?.ok && bridgeRes.data.connected) {
+        this.bridgeMetaLoadedAt = Date.now()
         if (
           Array.isArray(bridgeRes.data.availableScopes) &&
           bridgeRes.data.availableScopes.length &&
@@ -442,11 +455,14 @@ class ActionBarManager {
       }
     } catch {
       // Optional live status check; ignore if host unavailable
+    } finally {
+      this.refreshInFlight = false
     }
   }
 
   private async refreshDockState(): Promise<void> {
     const keySnapshot = this.currentKey
+    this.refreshInFlight = true
     try {
       const bridgeRes = (await chrome.runtime.sendMessage({
         type: "BRIDGE_STATUS"
@@ -455,6 +471,7 @@ class ActionBarManager {
       const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
       const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
       if (bridgeRes?.ok && bridgeRes.data.connected) {
+        this.bridgeMetaLoadedAt = Date.now()
         if (sub) {
           const total = (bridgeRes.data.notesCount ?? 0) + (bridgeRes.data.creatorsCount ?? 0)
           sub.className = "rc-dock-sub ok"
@@ -465,10 +482,13 @@ class ActionBarManager {
           const items = (bridgeRes.data.recent || []).slice(0, 3) as RecentClipItem[]
           recentBox.innerHTML = items.length
             ? items
-                .map(
-                  (it) =>
-                    `<a class="rc-dock-item" href="${this.escapeHtml(it.url || "#")}" target="_blank" rel="noreferrer">${it.kind === "note" ? "[笔记]" : "[博主]"} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}</a>`
-                )
+                .map((it) => {
+                  const safeHref = this.sanitizeHttpUrl(it.url)
+                  const label = `${it.kind === "note" ? "[笔记]" : "[博主]"} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}`
+                  return safeHref
+                    ? `<a class="rc-dock-item" href="${this.escapeHtml(safeHref)}" target="_blank" rel="noreferrer noopener">${label}</a>`
+                    : `<span class="rc-dock-item">${label}</span>`
+                })
                 .join("")
             : '<div class="rc-dock-hint">暂无采集记录，点开任意小红书笔记或博主即可入库。</div>'
         }
@@ -478,6 +498,8 @@ class ActionBarManager {
       }
     } catch {
       // Ignore transient errors
+    } finally {
+      this.refreshInFlight = false
     }
   }
 
@@ -593,7 +615,7 @@ class ActionBarManager {
       e.stopPropagation()
       this.dockOpen = !this.dockOpen
       card?.classList.toggle("open", this.dockOpen)
-      if (this.dockOpen) void this.refreshDockState()
+      if (this.dockOpen) this.refreshCurrentState(true)
     })
     shadow.querySelector("#rc-dock-close")?.addEventListener("click", (e) => {
       e.stopPropagation()
@@ -601,7 +623,7 @@ class ActionBarManager {
     })
     shadow.querySelector("#rc-dock-refresh")?.addEventListener("click", (e) => {
       e.stopPropagation()
-      void this.refreshDockState()
+      this.refreshCurrentState(true)
     })
     shadow.querySelector("#rc-dock-opt")?.addEventListener("click", (e) => {
       e.stopPropagation()
@@ -748,7 +770,23 @@ class ActionBarManager {
   }
 
   private escapeHtml(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;")
+  }
+
+  private sanitizeHttpUrl(raw: string | undefined): string {
+    const text = String(raw || "").trim()
+    if (!text) return ""
+    try {
+      const parsed = new URL(text, location.origin)
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : ""
+    } catch {
+      return ""
+    }
   }
 
   private setBusy(busy: boolean): void {
@@ -862,8 +900,6 @@ class ActionBarManager {
 }
 
 const barManager = new ActionBarManager()
-let syncTimer: ReturnType<typeof setTimeout> | null = null
-let lastUrl = location.href
 
 function scheduleSync(immediate = false): void {
   if (immediate) {
@@ -881,15 +917,19 @@ function scheduleSync(immediate = false): void {
   }, 150)
 }
 
-const observer = new MutationObserver(() => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href
-    scheduleSync(true)
+function ensureBodyReadyAndSync(): void {
+  if (document.body) {
+    barManager.sync()
     return
   }
-  scheduleSync(false)
-})
-observer.observe(document.documentElement, { childList: true, subtree: true })
+  const bodyObserver = new MutationObserver(() => {
+    if (document.body) {
+      bodyObserver.disconnect()
+      scheduleSync(true)
+    }
+  })
+  bodyObserver.observe(document.documentElement, { childList: true, subtree: false })
+}
 
 window.addEventListener("popstate", () => scheduleSync(true))
 window.addEventListener("hashchange", () => scheduleSync(true))
@@ -903,20 +943,23 @@ document.addEventListener("visibilitychange", () => {
     barManager.refreshCurrentState()
   }
 })
-setInterval(() => {
-  if (document.visibilityState === "visible") {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href
-      barManager.sync()
-    }
-    barManager.refreshCurrentState()
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName !== "local") return
+  if (changes.redclipper_last_sync || changes.redclipper_recent_clips) {
+    barManager.refreshCurrentState(true)
   }
-}, 5000)
+})
+setInterval(() => {
+  if (document.visibilityState === "visible" && location.href !== lastUrl) {
+    lastUrl = location.href
+    barManager.sync()
+  }
+}, 20000)
 
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => scheduleSync(true), { once: true })
+  document.addEventListener("DOMContentLoaded", () => ensureBodyReadyAndSync(), { once: true })
 } else {
-  scheduleSync(true)
+  ensureBodyReadyAndSync()
 }
 
 chrome.runtime.onMessage.addListener(

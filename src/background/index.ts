@@ -17,8 +17,11 @@ import { checkGitHubUpdate } from "../shared/updater"
 export const NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 const UPDATE_ALARM_NAME = "redclipper-update-check"
 const STORAGE_RECENT_KEY = "redclipper_recent_clips"
+const STORAGE_SYNC_KEY = "redclipper_last_sync"
 const STORAGE_UPDATE_KEY = "redclipper_latest_update"
 const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
+const NATIVE_PORT_IDLE_MS = 25000
+const NATIVE_REQ_TIMEOUT_MS = 15000
 
 async function syncPreferencesFromBridge(cfg?: BridgeConfig): Promise<void> {
   if (!cfg) return
@@ -29,7 +32,111 @@ async function syncPreferencesFromBridge(cfg?: BridgeConfig): Promise<void> {
   }
 }
 
-function sendNative<T>(action: string, payload: Record<string, unknown> = {}): Promise<BridgeResponse<T>> {
+interface PendingPortCall {
+  resolve: (res: BridgeResponse<unknown>) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+class NativePortClient {
+  private port: chrome.runtime.Port | null = null
+  private pending = new Map<string, PendingPortCall>()
+  private fifo: string[] = []
+  private seq = 0
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  private bumpIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = setTimeout(() => {
+      if (this.pending.size === 0) this.disconnect()
+    }, NATIVE_PORT_IDLE_MS)
+  }
+
+  private disconnect(errMsg?: string): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = null
+    }
+    const p = this.port
+    this.port = null
+    if (p) {
+      try {
+        p.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    if (this.pending.size > 0) {
+      const msg = errMsg || "本机服务连接已断开"
+      for (const [, call] of this.pending) {
+        clearTimeout(call.timer)
+        call.resolve({ ok: false, error: msg })
+      }
+      this.pending.clear()
+      this.fifo = []
+    }
+  }
+
+  private ensurePort(): chrome.runtime.Port {
+    if (this.port) return this.port
+    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME)
+    port.onMessage.addListener((raw: unknown) => {
+      this.bumpIdle()
+      if (!raw || typeof raw !== "object") return
+      const resp = raw as Record<string, unknown>
+      const rid = typeof resp.id === "string" ? resp.id : this.fifo.shift() || ""
+      if (!rid) return
+      const idx = this.fifo.indexOf(rid)
+      if (idx >= 0) this.fifo.splice(idx, 1)
+      const call = this.pending.get(rid)
+      if (!call) return
+      clearTimeout(call.timer)
+      this.pending.delete(rid)
+      call.resolve(resp as unknown as BridgeResponse<unknown>)
+    })
+    port.onDisconnect.addListener(() => {
+      const errMsg = chrome.runtime.lastError?.message
+      this.disconnect(errMsg)
+    })
+    this.port = port
+    return port
+  }
+
+  public call<T>(action: string, payload: Record<string, unknown>): Promise<BridgeResponse<T>> {
+    if (typeof chrome.runtime.connectNative !== "function") {
+      return sendNativeOneShot<T>(action, payload)
+    }
+    return new Promise((resolve) => {
+      try {
+        const port = this.ensurePort()
+        const id = `rc-${++this.seq}`
+        const timer = setTimeout(() => {
+          this.pending.delete(id)
+          const idx = this.fifo.indexOf(id)
+          if (idx >= 0) this.fifo.splice(idx, 1)
+          resolve({ ok: false, error: "本机服务响应超时" })
+        }, NATIVE_REQ_TIMEOUT_MS)
+        this.pending.set(id, {
+          resolve: (res) => resolve(res as BridgeResponse<T>),
+          timer
+        })
+        this.fifo.push(id)
+        this.bumpIdle()
+        port.postMessage({ id, action, payload })
+      } catch (err) {
+        this.disconnect()
+        resolve({
+          ok: false,
+          error: err instanceof Error ? err.message : "调用本机服务失败",
+          installHint: "请在终端运行安装包内 host/install.sh 注册本机服务"
+        })
+      }
+    })
+  }
+}
+
+const nativeClient = new NativePortClient()
+
+function sendNativeOneShot<T>(action: string, payload: Record<string, unknown> = {}): Promise<BridgeResponse<T>> {
   return new Promise((resolve) => {
     try {
       chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action, payload }, (resp: unknown) => {
@@ -37,13 +144,13 @@ function sendNative<T>(action: string, payload: Record<string, unknown> = {}): P
         if (lastErr) {
           resolve({
             ok: false,
-            error: lastErr.message || "未连接到本机桥接程序",
-            installHint: "请在终端运行安装包内 host/install.sh 注册本机桥接"
+            error: lastErr.message || "未连接到本机服务",
+            installHint: "请在终端运行安装包内 host/install.sh 注册本机服务"
           })
           return
         }
         if (!resp || typeof resp !== "object") {
-          resolve({ ok: false, error: "本机桥接返回格式异常" })
+          resolve({ ok: false, error: "本机服务返回格式异常" })
           return
         }
         resolve(resp as BridgeResponse<T>)
@@ -51,14 +158,18 @@ function sendNative<T>(action: string, payload: Record<string, unknown> = {}): P
     } catch (err) {
       resolve({
         ok: false,
-        error: err instanceof Error ? err.message : "调用本机桥接失败",
-        installHint: "请在终端运行安装包内 host/install.sh 注册本机桥接"
+        error: err instanceof Error ? err.message : "调用本机服务失败",
+        installHint: "请在终端运行安装包内 host/install.sh 注册本机服务"
       })
     }
   })
 }
 
-async function getBridgeStatus(): Promise<NativeBridgeStatus> {
+function sendNative<T>(action: string, payload: Record<string, unknown> = {}): Promise<BridgeResponse<T>> {
+  return nativeClient.call<T>(action, payload)
+}
+
+async function getBridgeStatus(includeBrowserDirs = false): Promise<NativeBridgeStatus> {
   const res = await sendNative<{
     host_version: string
     disk_version?: string
@@ -70,7 +181,7 @@ async function getBridgeStatus(): Promise<NativeBridgeStatus> {
     notes_count: number
     creators_count: number
     recent?: RecentClipItem[]
-  }>("ping")
+  }>("ping", includeBrowserDirs ? { include_browser_dirs: true } : {})
   if (!res.ok) {
     return {
       connected: false,
@@ -147,7 +258,7 @@ chrome.runtime.onMessage.addListener(
       try {
         switch (message.type) {
           case "BRIDGE_STATUS": {
-            const status = await getBridgeStatus()
+            const status = await getBridgeStatus(Boolean(message.includeBrowserDirs))
             sendResponse({ ok: true, data: status })
             return
           }
@@ -202,7 +313,10 @@ chrome.runtime.onMessage.addListener(
             let recent: RecentClipItem[]
             if (Array.isArray(res.data.recent)) {
               recent = res.data.recent
-              await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: recent })
+              await chrome.storage.local.set({
+                [STORAGE_RECENT_KEY]: recent,
+                [STORAGE_SYNC_KEY]: { ts: Date.now(), kind: "note", id: res.data.id, scope: res.data.account_scope }
+              })
             } else {
               recent = await appendRecentClip({
                 kind: "note",
@@ -212,6 +326,9 @@ chrome.runtime.onMessage.addListener(
                 url: message.record.url,
                 accountScope: res.data.account_scope,
                 savedAt: new Date().toISOString()
+              })
+              await chrome.storage.local.set({
+                [STORAGE_SYNC_KEY]: { ts: Date.now(), kind: "note", id: res.data.id, scope: res.data.account_scope }
               })
             }
             const out: SaveClipResult = {
@@ -245,7 +362,10 @@ chrome.runtime.onMessage.addListener(
             let recent: RecentClipItem[]
             if (Array.isArray(res.data.recent)) {
               recent = res.data.recent
-              await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: recent })
+              await chrome.storage.local.set({
+                [STORAGE_RECENT_KEY]: recent,
+                [STORAGE_SYNC_KEY]: { ts: Date.now(), kind: "creator", id: res.data.id, scope: res.data.account_scope }
+              })
             } else {
               recent = await appendRecentClip({
                 kind: "creator",
@@ -255,6 +375,9 @@ chrome.runtime.onMessage.addListener(
                 url: message.record.url,
                 accountScope: res.data.account_scope,
                 savedAt: new Date().toISOString()
+              })
+              await chrome.storage.local.set({
+                [STORAGE_SYNC_KEY]: { ts: Date.now(), kind: "creator", id: res.data.id, scope: res.data.account_scope }
               })
             }
             const out: SaveClipResult = {

@@ -72,7 +72,8 @@ function readCheckedKeys(containerSel: string): string[] {
 async function refreshBridge(): Promise<NativeBridgeStatus | null> {
   setStatus("#bridge-status", "正在检查连接…")
   const res = (await chrome.runtime.sendMessage({
-    type: "BRIDGE_STATUS"
+    type: "BRIDGE_STATUS",
+    includeBrowserDirs: true
   })) as BridgeResponse<NativeBridgeStatus>
 
   const badge = el("#bridge-badge")

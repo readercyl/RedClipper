@@ -37,19 +37,26 @@ function toSnakeKey(key: string): string {
     .toLowerCase()
 }
 
+const normalizedCache = new WeakSet<object>()
+
 /** Recursively normalize camelCase keys (like XHS __INITIAL_STATE__) to snake_case. */
 export function normalizeKeysToSnakeCase<T = unknown>(
   input: T,
   seen = new WeakMap<object, unknown>()
 ): T {
+  if (input !== null && typeof input === "object" && normalizedCache.has(input as object)) {
+    return input
+  }
   const unwrapped = unwrapVueState(input)
   if (unwrapped === null || typeof unwrapped !== "object") return unwrapped
   const obj = unwrapped as Record<string, unknown>
+  if (normalizedCache.has(obj)) return unwrapped
   if (seen.has(obj)) return seen.get(obj) as T
   if (Array.isArray(obj)) {
     const arr: unknown[] = []
     seen.set(obj, arr)
     for (const item of obj) arr.push(normalizeKeysToSnakeCase(item, seen))
+    normalizedCache.add(arr)
     return arr as unknown as T
   }
   const out: Record<string, unknown> = {}
@@ -66,6 +73,7 @@ export function normalizeKeysToSnakeCase<T = unknown>(
       out[snake] = normalizedVal
     }
   }
+  normalizedCache.add(out)
   return out as T
 }
 
@@ -332,8 +340,7 @@ export function extractBloggerRecord(params: {
     interaction_count: interactionCount,
     follows_count: followsCount,
     ip_location: String(basic.ip_location || "").trim(),
-    collected_at: params.collectedAt ?? Date.now(),
-    raw_blogger: data
+    collected_at: params.collectedAt ?? Date.now()
   }
 }
 
@@ -412,7 +419,6 @@ export function extractNoteRecord(params: {
     image_urls: imageUrlsList.join("\n"),
     duration: videoInfo?.duration ?? null,
     video_play_url: videoInfo?.bestUrl || "",
-    collected_at: params.collectedAt ?? Date.now(),
-    raw_note: note
+    collected_at: params.collectedAt ?? Date.now()
   }
 }

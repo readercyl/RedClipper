@@ -8,15 +8,56 @@ import {
 import { buildSignedXhsHeaders } from "./xhs-sign"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
+const MAX_CACHED_NOTES = 40
+const MAX_CACHED_BLOGGERS = 20
+const FALLBACK_COOLDOWN_MS = 3000
+const CIRCUIT_BREAK_MS = 60000
 
 interface BridgeState {
   notes: Map<string, Record<string, unknown>>
   bloggers: Map<string, Record<string, unknown>>
+  failedFallbackIds: Set<string>
+  lastActiveFetchAt: number
+  circuitOpenUntil: number
 }
 
 const cache: BridgeState = {
   notes: new Map(),
-  bloggers: new Map()
+  bloggers: new Map(),
+  failedFallbackIds: new Set(),
+  lastActiveFetchAt: 0,
+  circuitOpenUntil: 0
+}
+
+function setBoundedCache(map: Map<string, Record<string, unknown>>, key: string, val: Record<string, unknown>, max: number): void {
+  if (!key) return
+  if (map.has(key)) map.delete(key)
+  map.set(key, val)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function canAttemptActiveFallback(key: string): boolean {
+  const now = Date.now()
+  if (cache.failedFallbackIds.has(key)) return false
+  if (now < cache.circuitOpenUntil) return false
+  if (now - cache.lastActiveFetchAt < FALLBACK_COOLDOWN_MS) return false
+  cache.lastActiveFetchAt = now
+  return true
+}
+
+function tripFallbackFailure(key: string, status?: number): void {
+  cache.failedFallbackIds.add(key)
+  if (cache.failedFallbackIds.size > 60) {
+    const first = cache.failedFallbackIds.values().next().value
+    if (first !== undefined) cache.failedFallbackIds.delete(first)
+  }
+  if (status === 403 || status === 406 || status === 429 || status === 461 || status === 471) {
+    cache.circuitOpenUntil = Date.now() + CIRCUIT_BREAK_MS
+  }
 }
 
 function getWin(): Record<string, unknown> {
@@ -52,7 +93,7 @@ function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | nul
       const card = (item?.note_card || item?.noteCard || item) as Record<string, unknown>
       const nid = String(card?.note_id || card?.noteId || item?.id || "").trim()
       if (nid && card && typeof card === "object") {
-        cache.notes.set(nid, card)
+        setBoundedCache(cache.notes, nid, card, MAX_CACHED_NOTES)
       }
     }
     return
@@ -61,7 +102,7 @@ function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | nul
   if (pathname === "/api/sns/web/v1/user/otherinfo") {
     const uid = String(searchParams?.get("target_user_id") || "").trim()
     if (uid && data && typeof data === "object" && (data.basic_info || data.basicInfo || data.interactions)) {
-      cache.bloggers.set(uid, data)
+      setBoundedCache(cache.bloggers, uid, data, MAX_CACHED_BLOGGERS)
     }
   }
 }
@@ -197,7 +238,8 @@ async function fetchSsrState(targetUrl: string): Promise<Record<string, unknown>
 async function fetchSignedWebApi(
   apiPathWithQuery: string,
   method: "GET" | "POST",
-  bodyObj?: Record<string, unknown>
+  bodyObj?: Record<string, unknown>,
+  breakerKey?: string
 ): Promise<Record<string, unknown> | null> {
   const win = getWin()
   const headers = buildSignedXhsHeaders(apiPathWithQuery, bodyObj, win)
@@ -212,11 +254,18 @@ async function fetchSignedWebApi(
       headers,
       ...(method === "POST" && bodyObj ? { body: JSON.stringify(bodyObj) } : {})
     })
-    if (!res.ok) return null
+    if (!res.ok) {
+      if (breakerKey) tripFallbackFailure(breakerKey, res.status)
+      return null
+    }
     const json = (await res.json()) as Record<string, unknown>
-    if (json && json.success === false) return null
+    if (json && json.success === false) {
+      if (breakerKey) tripFallbackFailure(breakerKey, Number(json.code || 0) || 406)
+      return null
+    }
     return (json.data || json) as Record<string, unknown>
   } catch {
+    if (breakerKey) tripFallbackFailure(breakerKey)
     return null
   }
 }
@@ -260,21 +309,26 @@ async function resolveRawNote(noteId: string, allowNetwork = true): Promise<Reco
   const fromCache = cache.notes.get(noteId) || null
   let baseNote = mergeDefinedRecord(fromCache, fromState)
 
-  if (!baseNote && allowNetwork) {
+  if (!baseNote && allowNetwork && canAttemptActiveFallback(`note:${noteId}`)) {
     if (hasXhsSigning()) {
       const sp = new URLSearchParams(location.search)
-      const feedData = await fetchSignedWebApi("/api/sns/web/v1/feed", "POST", {
-        source_note_id: noteId,
-        image_formats: ["jpg", "webp", "avif"],
-        extra: { need_body_topic: "1" },
-        xsec_source: sp.get("xsec_source") || "pc_feed",
-        xsec_token: sp.get("xsec_token") || ""
-      })
+      const feedData = await fetchSignedWebApi(
+        "/api/sns/web/v1/feed",
+        "POST",
+        {
+          source_note_id: noteId,
+          image_formats: ["jpg", "webp", "avif"],
+          extra: { need_body_topic: "1" },
+          xsec_source: sp.get("xsec_source") || "pc_feed",
+          xsec_token: sp.get("xsec_token") || ""
+        },
+        `note:${noteId}`
+      )
       const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
       const card = feedItems[0]?.note_card || feedItems[0]?.noteCard
       if (card && typeof card === "object") {
         baseNote = card as Record<string, unknown>
-        cache.notes.set(noteId, baseNote)
+        setBoundedCache(cache.notes, noteId, baseNote, MAX_CACHED_NOTES)
       }
     } else {
       const ssr = await fetchSsrState(location.href)
@@ -283,7 +337,9 @@ async function resolveRawNote(noteId: string, allowNetwork = true): Promise<Reco
       const ssrNote = ssrMap[noteId]?.note
       if (ssrNote && typeof ssrNote === "object") {
         baseNote = ssrNote as Record<string, unknown>
-        cache.notes.set(noteId, baseNote)
+        setBoundedCache(cache.notes, noteId, baseNote, MAX_CACHED_NOTES)
+      } else {
+        tripFallbackFailure(`note:${noteId}`)
       }
     }
   }
@@ -316,20 +372,22 @@ async function resolveRawBlogger(
       Object.keys(pageData).length > 0 &&
       isCreatorStateMatching(pageData as Record<string, unknown>, userId)
     ) {
-      cache.bloggers.set(userId, pageData as Record<string, unknown>)
+      setBoundedCache(cache.bloggers, userId, pageData as Record<string, unknown>, MAX_CACHED_BLOGGERS)
       return pageData as Record<string, unknown>
     }
   }
 
-  if (!allowNetwork) return null
+  if (!allowNetwork || !canAttemptActiveFallback(`creator:${userId}`)) return null
 
   if (hasXhsSigning()) {
     const apiData = await fetchSignedWebApi(
       `/api/sns/web/v1/user/otherinfo?target_user_id=${encodeURIComponent(userId)}`,
-      "GET"
+      "GET",
+      undefined,
+      `creator:${userId}`
     )
     if (apiData && (apiData.basic_info || apiData.basicInfo || apiData.interactions)) {
-      cache.bloggers.set(userId, apiData)
+      setBoundedCache(cache.bloggers, userId, apiData, MAX_CACHED_BLOGGERS)
       return apiData
     }
     return null
@@ -339,9 +397,10 @@ async function resolveRawBlogger(
   const ssr = await fetchSsrState(targetUrl)
   const ssrPageData = (ssr?.user as Record<string, unknown> | undefined)?.userPageData
   if (ssrPageData && typeof ssrPageData === "object" && Object.keys(ssrPageData).length > 0) {
-    cache.bloggers.set(userId, ssrPageData as Record<string, unknown>)
+    setBoundedCache(cache.bloggers, userId, ssrPageData as Record<string, unknown>, MAX_CACHED_BLOGGERS)
     return ssrPageData as Record<string, unknown>
   }
+  tripFallbackFailure(`creator:${userId}`)
   return null
 }
 

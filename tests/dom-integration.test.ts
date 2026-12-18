@@ -1,12 +1,36 @@
 // @vitest-environment jsdom
 // @vitest-environment-options { "url": "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376f0?xsec_token=t1" }
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 describe("content & main-bridge integration on XHS DOM", () => {
+  const origPostMessage = window.postMessage.bind(window)
+
   beforeEach(() => {
     vi.resetModules()
     document.body.innerHTML = ""
     delete (window as unknown as Record<string, unknown>).__INITIAL_STATE__
+    window.postMessage = ((message: unknown, targetOrigin?: string | WindowPostMessageOptions) => {
+      const origin =
+        typeof targetOrigin === "string"
+          ? targetOrigin === "*"
+            ? window.location.origin
+            : targetOrigin
+          : targetOrigin?.targetOrigin || window.location.origin
+      if (origin && origin !== window.location.origin) return
+      setTimeout(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: message,
+            origin: window.location.origin,
+            source: window
+          })
+        )
+      }, 0)
+    }) as typeof window.postMessage
+  })
+
+  afterEach(() => {
+    window.postMessage = origPostMessage
   })
 
   it("extracts full note data from __INITIAL_STATE__ through main-bridge postMessage", async () => {
@@ -209,6 +233,7 @@ describe("content & main-bridge integration on XHS DOM", () => {
 
     const noteRes = await sendBridge("EXTRACT_NOTE", {})
     expect(noteRes.ok).toBe(true)
+    expect((noteRes.data as Record<string, unknown>).raw_note).toBeUndefined()
     expect(fetchSpy).toHaveBeenCalledTimes(0)
 
     // Missing state: INSPECT_CURRENT_PAGE makes 0 requests; EXTRACT_NOTE tries at most 1 fallback then DOM
@@ -223,6 +248,72 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect((domFallbackRes.data as Record<string, unknown>).title).toBe("DOM兜底标题")
     expect(fetchSpy).toHaveBeenCalledTimes(1)
 
+    // 406 opens 60s circuit breaker: subsequent missing note does NOT fire another network call
+    history.pushState({}, "", "/explore/6b9d6e5700000000250376f1?xsec_token=t2")
+    const secondFallback = await sendBridge("EXTRACT_NOTE", {})
+    expect(secondFallback.ok).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
     vi.unstubAllGlobals()
+  })
+
+  it("sanitizes unsafe recent URLs and escapes HTML quotes in dock UI", async () => {
+    history.pushState({}, "", "/explore")
+    ;(globalThis as unknown as Record<string, unknown>).chrome = {
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {}
+        }
+      },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          if (msg.type === "BRIDGE_STATUS") {
+            return {
+              ok: true,
+              data: {
+                connected: true,
+                mode: "workbench",
+                availableScopes: ["青城 AI"],
+                notesCount: 2,
+                creatorsCount: 1,
+                recent: [
+                  {
+                    kind: "note",
+                    id: "n1",
+                    title: '恶意"标题<img src=x onerror=alert(1)>',
+                    accountScope: "青城 AI",
+                    url: "javascript:alert(1)"
+                  },
+                  {
+                    kind: "note",
+                    id: "n2",
+                    title: "正常笔记",
+                    accountScope: "青城 AI",
+                    url: "https://www.xiaohongshu.com/explore/abc"
+                  }
+                ]
+              }
+            }
+          }
+          return { ok: true, data: { exists: false } }
+        },
+        onMessage: { addListener: () => {} }
+      }
+    }
+
+    await import("../src/injected/main-bridge")
+    await import("../src/content/index")
+    await new Promise((r) => setTimeout(r, 80))
+
+    const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
+    const recentBox = dockHost?.shadowRoot?.querySelector("#rc-dock-recent")
+    expect(recentBox).not.toBeNull()
+    expect(recentBox?.querySelector("img")).toBeNull()
+    expect(recentBox?.querySelectorAll("span.rc-dock-item").length).toBe(1)
+    expect(recentBox?.querySelector("span.rc-dock-item")?.textContent).toContain("恶意\"标题<img src=x onerror=alert(1)>")
+    const safeLink = recentBox?.querySelector("a.rc-dock-item") as HTMLAnchorElement | null
+    expect(safeLink?.getAttribute("href")).toBe("https://www.xiaohongshu.com/explore/abc")
+    expect(safeLink?.getAttribute("rel")).toContain("noopener")
   })
 })

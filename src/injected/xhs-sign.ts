@@ -11,6 +11,21 @@ function utf8Bytes(text: string): Uint8Array {
   return new TextEncoder().encode(text)
 }
 
+const MD5_S = [
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+]
+
+const MD5_K = (() => {
+  const k = new Uint32Array(64)
+  for (let i = 0; i < 64; i += 1) {
+    k[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0
+  }
+  return k
+})()
+
 export function md5Hex(input: string): string {
   const bytes = utf8Bytes(input)
   const bitLen = bytes.length * 8
@@ -22,24 +37,13 @@ export function md5Hex(input: string): string {
   view.setUint32(total.length - 8, bitLen >>> 0, true)
   view.setUint32(total.length - 4, Math.floor(bitLen / 0x100000000), true)
 
-  const S = [
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
-  ]
-  const K = new Uint32Array(64)
-  for (let i = 0; i < 64; i += 1) {
-    K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0
-  }
-
   let a0 = 0x67452301
   let b0 = 0xefcdab89
   let c0 = 0x98badcfe
   let d0 = 0x10325476
 
+  const M = new Uint32Array(16)
   for (let offset = 0; offset < total.length; offset += 64) {
-    const M = new Uint32Array(16)
     for (let j = 0; j < 16; j += 1) {
       M[j] = view.getUint32(offset + j * 4, true)
     }
@@ -66,8 +70,8 @@ export function md5Hex(input: string): string {
       const dTemp = D
       D = C
       C = B
-      const sum = (A + F + K[i] + M[g]) >>> 0
-      B = (B + rightRotate(sum, S[i])) >>> 0
+      const sum = (A + F + MD5_K[i] + M[g]) >>> 0
+      B = (B + rightRotate(sum, MD5_S[i])) >>> 0
       A = dTemp
     }
     a0 = (a0 + A) >>> 0
@@ -143,6 +147,14 @@ function getCookie(name: string): string {
 }
 
 function randomHex(len: number): string {
+  const bytesNeeded = Math.ceil(len / 2)
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const buf = new Uint8Array(bytesNeeded)
+    crypto.getRandomValues(buf)
+    let out = ""
+    for (const b of buf) out += b.toString(16).padStart(2, "0")
+    return out.slice(0, len)
+  }
   const chars = "abcdef0123456789"
   let out = ""
   for (let i = 0; i < len; i += 1) out += chars[Math.floor(Math.random() * chars.length)]

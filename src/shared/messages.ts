@@ -11,7 +11,7 @@ import type {
 } from "./types"
 
 export type BackgroundRequest =
-  | { type: "BRIDGE_STATUS" }
+  | { type: "BRIDGE_STATUS"; includeBrowserDirs?: boolean }
   | { type: "BRIDGE_GET_CONFIG" }
   | { type: "BRIDGE_SET_CONFIG"; patch: Partial<BridgeConfig> }
   | {
