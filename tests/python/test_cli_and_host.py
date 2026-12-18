@@ -250,13 +250,20 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(rec_resp["data"], [])
 
     def test_preferences_sync_dynamic_scopes_crud_and_browser_detection(self) -> None:
-        # Workbench config defining custom 3rd account
+        # Workbench config: `accounts` holds tracked creators (must NOT pollute account_scopes),
+        # while app/store.py VALID_SCOPES defines real account scopes!
+        app_dir = self.root / "app"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        (app_dir / "store.py").write_text(
+            'VALID_SCOPES = ("青城 AI", "青城 AIGC", "青城实测")\n',
+            encoding="utf-8",
+        )
         self.data_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "config.json").write_text(
             json.dumps(
                 {
                     "schema": "ai-media-workbench/v2",
-                    "accounts": [{"name": "青城 AI"}, {"name": "青城 AIGC"}, {"name": "青城实测"}],
+                    "accounts": ["某对标博主A", "某对标博主B"],
                 },
                 ensure_ascii=False,
             ),
@@ -287,6 +294,7 @@ class TestRedClipperCli(unittest.TestCase):
 
         ping = self.rc.handle_native_request({"action": "ping", "payload": {}})
         self.assertIn("青城实测", ping["data"]["available_scopes"])
+        self.assertNotIn("某对标博主A", ping["data"]["available_scopes"])
 
         res = self.rc.save_note_to_dir(
             reloaded,
