@@ -325,6 +325,22 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(found[0]["path"], str(unpacked.resolve()))
         self.assertEqual(found[0]["version"], "0.1.0")
 
+    def test_ping_survives_permission_error_on_install_dir(self) -> None:
+        self.rc.save_config({"data_dir": str(self.data_dir), "install_dir": str(self.root / "protected")})
+        orig_is_file = Path.is_file
+
+        def guarded_is_file(path_obj: Path) -> bool:
+            if "protected" in str(path_obj):
+                raise PermissionError(1, "Operation not permitted")
+            return orig_is_file(path_obj)
+
+        with mock.patch.object(Path, "is_file", autospec=True, side_effect=guarded_is_file):
+            ping = self.rc.handle_native_request({"action": "ping", "payload": {}})
+        self.assertTrue(ping["ok"])
+        self.assertEqual(ping["data"]["config"]["data_dir"], str(self.data_dir.resolve()))
+        self.assertEqual(ping["data"]["host_version"], self.rc.HOST_VERSION)
+        self.assertEqual(ping["data"]["disk_version"], self.rc.HOST_VERSION)
+
     def test_apply_zip_update_verifies_sha256_and_rolls_back_on_mismatch(self) -> None:
         inst = self.root / "ext_install"
         inst.mkdir()
