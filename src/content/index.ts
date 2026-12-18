@@ -218,8 +218,10 @@ async function executeCopyAction(params: {
 const SHADOW_CSS = `
   :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
   .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(232,53,77,0.22); box-shadow: 0 3px 12px rgba(0,0,0,0.06); color: #17181C; font-size: 12px; line-height: 1.4; box-sizing: border-box; flex-wrap: wrap; }
-  .rc-wrap.floating { position: fixed; right: 20px; bottom: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 10px 28px rgba(0,0,0,0.16); }
-  .rc-dock { position: fixed; right: 20px; bottom: 22px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: min(460px, calc(100vw - 32px)); box-shadow: 0 10px 28px rgba(0,0,0,0.16); }
+  .rc-wrap.collapsed { padding: 5px 10px; border-radius: 999px; cursor: pointer; }
+  .rc-wrap.collapsed .rc-scope, .rc-wrap.collapsed .rc-actions, .rc-wrap.collapsed .rc-status { display: none !important; }
+  .rc-dock { position: fixed; top: 14px; right: 20px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
   .rc-dock-pill { display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 999px; background: #ffffff; color: #17181C; border: 1px solid rgba(232,53,77,0.28); box-shadow: 0 8px 24px rgba(0,0,0,0.14); font-size: 12px; cursor: pointer; }
   .rc-dock-pill:hover { border-color: #E8354D; box-shadow: 0 10px 28px rgba(232,53,77,0.18); }
   .rc-dock-brand { font-weight: 700; color: #17181C; }
@@ -252,7 +254,7 @@ const SHADOW_CSS = `
   .rc-split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
   .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 6px; }
   .rc-icon-btn { width: 28px; padding: 0; justify-content: center; color: #666A73; }
-  .rc-menu { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 176px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 9px; box-shadow: 0 10px 24px rgba(0,0,0,0.14); padding: 4px; z-index: 2147483645; display: none; }
+  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 176px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 9px; box-shadow: 0 10px 24px rgba(0,0,0,0.14); padding: 4px; z-index: 2147483645; display: none; }
   .rc-menu.open { display: block; }
   .rc-menu-group { font-size: 10px; color: #8A8F99; padding: 5px 8px 3px; }
   .rc-menu button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #17181C; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
@@ -477,23 +479,23 @@ class ActionBarManager {
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
       <div class="rc-dock">
+        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper 状态与最近采集">
+          <span class="rc-dot"></span>
+          <span class="rc-dock-brand">RedClipper</span>
+          <span class="rc-dock-sub" id="rc-dock-sub">检测本机…</span>
+        </button>
         <div class="rc-dock-card" id="rc-dock-card">
           <div class="rc-dock-head">
             <span>RedClipper · 对标采集助手</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint">点开任意笔记详情或博主主页，页面会自动展开「入对标库 / 复制全部字段」操作条。</p>
+          <p class="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动展开「入对标库 / 复制全部字段」操作条。</p>
           <div class="rc-dock-recent" id="rc-dock-recent"></div>
           <div class="rc-dock-foot">
             <button type="button" class="rc-btn" id="rc-dock-refresh">刷新同步</button>
             <button type="button" class="rc-btn rc-btn-primary" id="rc-dock-opt">设置与升级</button>
           </div>
         </div>
-        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper 状态与最近采集">
-          <span class="rc-dot"></span>
-          <span class="rc-dock-brand">RedClipper</span>
-          <span class="rc-dock-sub" id="rc-dock-sub">检测本机…</span>
-        </button>
       </div>
     `
     document.body.appendChild(host)
@@ -519,18 +521,8 @@ class ActionBarManager {
     void this.refreshDockState()
   }
 
-  private findMountTarget(kind: "note" | "creator"): { el: Element; mode: "before" | "append" | "floating" } | null {
+  private findMountTarget(_kind: "note" | "creator"): { el: Element; mode: "before" | "append" | "floating" } | null {
     if (!document.body) return null
-    if (kind === "note") {
-      const noteContent =
-        document.querySelector("#noteContainer div.interaction-container div.note-content") ||
-        document.querySelector("#noteContainer .note-scroller .note-content") ||
-        document.querySelector(".note-detail-mask .interaction-container .note-content")
-      if (noteContent) return { el: noteContent, mode: "before" }
-      return { el: document.body, mode: "floating" }
-    }
-    const infoEl = document.querySelector("#userPageContainer .user-info .info-part .info")
-    if (infoEl) return { el: infoEl, mode: "append" }
     return { el: document.body, mode: "floating" }
   }
 
@@ -608,18 +600,15 @@ class ActionBarManager {
           <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 RedClipper 设置" aria-label="设置">
             ${iconSettings(14)}
           </button>
+          <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起/展开" aria-label="收起">
+            −
+          </button>
         </div>
         <div class="rc-status" id="rc-status" role="status"></div>
       </div>
     `
 
-    if (anchor.mode === "before" && anchor.el.parentElement) {
-      anchor.el.parentElement.insertBefore(host, anchor.el)
-    } else if (anchor.mode === "append") {
-      anchor.el.appendChild(host)
-    } else {
-      document.body.appendChild(host)
-    }
+    document.body.appendChild(host)
 
     this.renderScopeButtons()
     this.bindEvents(kind)
@@ -667,6 +656,17 @@ class ActionBarManager {
     this.shadow.querySelector("#rc-opt-btn")?.addEventListener("click", (e) => {
       e.stopPropagation()
       void chrome.runtime.sendMessage({ type: "OPEN_OPTIONS" })
+    })
+
+    const wrap = this.shadow.querySelector(".rc-wrap") as HTMLElement | null
+    this.shadow.querySelector("#rc-min-btn")?.addEventListener("click", (e) => {
+      e.stopPropagation()
+      wrap?.classList.add("collapsed")
+    })
+    wrap?.addEventListener("click", () => {
+      if (wrap.classList.contains("collapsed")) {
+        wrap.classList.remove("collapsed")
+      }
     })
 
     this.shadow.querySelector("#rc-save-btn")?.addEventListener("click", async (e) => {
