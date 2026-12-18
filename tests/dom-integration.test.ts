@@ -105,8 +105,31 @@ describe("content & main-bridge integration on XHS DOM", () => {
     await new Promise((r) => setTimeout(r, 120))
     const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
     expect(dockHost).not.toBeNull()
+    const dockPill = dockHost?.shadowRoot?.querySelector("#rc-dock-pill") as HTMLButtonElement | null
+    const dockCard = dockHost?.shadowRoot?.querySelector("#rc-dock-card") as HTMLElement | null
+    const dockHint = dockHost?.shadowRoot?.querySelector(".rc-dock-hint") as HTMLElement | null
+    expect(dockPill).not.toBeNull()
+    expect(dockCard?.classList.contains("open")).toBe(false)
 
-    // Even when #noteContainer/.note-content exists, mount at fixed top-right instead of inside note body
+    // Opening dock card, clicking inside stays open, clicking blank area or stopPropagation element closes it
+    dockPill?.click()
+    expect(dockCard?.classList.contains("open")).toBe(true)
+    dockHint?.click()
+    expect(dockCard?.classList.contains("open")).toBe(true)
+
+    const blankBtn = document.createElement("div")
+    blankBtn.addEventListener("click", (e) => e.stopPropagation())
+    document.body.appendChild(blankBtn)
+    blankBtn.click()
+    expect(dockCard?.classList.contains("open")).toBe(false)
+
+    // Pill toggle still works cleanly after outside dismiss, and Escape also closes
+    dockPill?.click()
+    expect(dockCard?.classList.contains("open")).toBe(true)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(dockCard?.classList.contains("open")).toBe(false)
+
+    // Even when #noteContainer/.note-content exists, mount compact single-row bar at fixed top-right
     document.body.innerHTML = `<div id="noteContainer"><div class="interaction-container"><div class="note-content">正文</div></div></div>`
     history.pushState({}, "", "/explore/6a9d6e5700000000250376f0")
     await new Promise((r) => setTimeout(r, 120))
@@ -116,5 +139,23 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(noteHost?.shadowRoot?.querySelector(".rc-wrap.floating")).not.toBeNull()
     expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("top: 12px; right: 20px;")
     expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("top: calc(100% + 6px); bottom: auto;")
+    expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("flex-wrap: nowrap;")
+
+    // Scope dropdown and copy dropdown close on blank clicks and toggle mutually
+    const scopeBtn = noteHost?.shadowRoot?.querySelector("#rc-scope-btn") as HTMLButtonElement | null
+    const scopeMenu = noteHost?.shadowRoot?.querySelector("#rc-scope-menu") as HTMLElement | null
+    const menuBtn = noteHost?.shadowRoot?.querySelector("#rc-menu-btn") as HTMLButtonElement | null
+    const copyMenu = noteHost?.shadowRoot?.querySelector("#rc-menu") as HTMLElement | null
+    scopeBtn?.click()
+    expect(scopeMenu?.classList.contains("open")).toBe(true)
+    menuBtn?.click()
+    expect(scopeMenu?.classList.contains("open")).toBe(false)
+    expect(copyMenu?.classList.contains("open")).toBe(true)
+    document.body.click()
+    expect(copyMenu?.classList.contains("open")).toBe(false)
+    menuBtn?.click()
+    expect(copyMenu?.classList.contains("open")).toBe(true)
+    menuBtn?.click()
+    expect(copyMenu?.classList.contains("open")).toBe(false)
   })
 })
