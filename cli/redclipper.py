@@ -973,7 +973,7 @@ def save_creator_to_dir(
         elif existing and (existing.get("account_scope") in avail_scopes or existing.get("account_scope") in VALID_SCOPES):
             resolved_scope = existing["account_scope"]
         else:
-            text_blob = f"{record.get('nickname', '')} {record.get('desc', '')} {record.get('profession_tag', '')}"
+            text_blob = f"{record.get('nickname', '')} {record.get('desc', '')}"
             resolved_scope = classify_scope_text(text_blob, cases, creators)
 
         cid, entry = normalize_creator_record(record, account_scope=resolved_scope, existing=existing)

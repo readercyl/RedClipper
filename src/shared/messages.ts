@@ -26,7 +26,6 @@ export type BackgroundRequest =
       record: XhsBloggerRecord
       accountScope: AccountScopeChoice
     }
-  | { type: "FETCH_TEXT"; url: string }
   | { type: "CHECK_UPDATE"; currentVersion: string }
   | { type: "APPLY_UPDATE"; update: UpdateInfo }
   | { type: "LOOKUP_ITEM"; kind: "note" | "creator"; id: string; url?: string }

@@ -20,7 +20,7 @@ import type {
   XhsBloggerRecord,
   XhsNoteRecord
 } from "../shared/types"
-import { normalizeXhsIdFromUrl, parseWebVtt } from "../shared/xhs-extract"
+import { normalizeXhsIdFromUrl } from "../shared/xhs-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 const HOST_ATTR = "data-redclipper-bar"
@@ -94,37 +94,8 @@ async function copyTextToClipboard(text: string): Promise<void> {
   if (!ok) throw new Error("写入剪贴板失败，请检查页面焦点")
 }
 
-async function enrichNoteTranscript(note: XhsNoteRecord): Promise<XhsNoteRecord> {
-  if (!note.video_subtitle_url || note.video_transcript) return note
-  try {
-    const res = (await chrome.runtime.sendMessage({
-      type: "FETCH_TEXT",
-      url: note.video_subtitle_url
-    })) as BridgeResponse<string>
-    if (res?.ok && res.data) {
-      note.video_transcript = parseWebVtt(res.data)
-    }
-  } catch {
-    // Optional native subtitle; ignore fetch failures
-  }
-  return note
-}
-
-const EXTRA_NOTE_BLOGGER_KEYS = new Set([
-  "user.red_id",
-  "user.fans_count",
-  "user.interaction_count",
-  "user.desc"
-])
-
-async function collectCurrentNote(options: {
-  includeBlogger: boolean
-  includeTranscript: boolean
-}): Promise<XhsNoteRecord> {
-  const note = await callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", {
-    includeBlogger: options.includeBlogger
-  })
-  return options.includeTranscript ? enrichNoteTranscript(note) : note
+async function collectCurrentNote(): Promise<XhsNoteRecord> {
+  return callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", {})
 }
 
 async function collectCurrentCreator(): Promise<XhsBloggerRecord> {
@@ -141,10 +112,7 @@ async function executeSaveAction(params: {
   const scope = params.scope || prefs.defaultScope || "auto"
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote({
-      includeBlogger: prefs.autoFetchBloggerForNote === true,
-      includeTranscript: prefs.copy.noteFields.includes("video_transcript")
-    })
+    const record = await collectCurrentNote()
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_NOTE",
       record,
@@ -182,15 +150,7 @@ async function executeCopyAction(params: {
   const prefs = await loadPreferences()
 
   if (info.kind === "note") {
-    const includeBlogger =
-      prefs.autoFetchBloggerForNote === true &&
-      (params.fieldKey
-        ? EXTRA_NOTE_BLOGGER_KEYS.has(params.fieldKey)
-        : prefs.copy.noteFields.some((k) => EXTRA_NOTE_BLOGGER_KEYS.has(k)))
-    const includeTranscript = params.fieldKey
-      ? params.fieldKey === "video_transcript"
-      : prefs.copy.noteFields.includes("video_transcript")
-    const record = await collectCurrentNote({ includeBlogger, includeTranscript })
+    const record = await collectCurrentNote()
     if (params.fieldKey) {
       const col = NOTE_COLUMNS.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")

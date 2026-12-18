@@ -136,7 +136,6 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
 
 function applyCopyPrefsToForm(prefs: ExtensionPreferences): void {
   el<HTMLSelectElement>("#default-scope").value = prefs.defaultScope
-  el<HTMLInputElement>("#auto-fetch-blogger").checked = prefs.autoFetchBloggerForNote
   el<HTMLSelectElement>("#copy-format").value = prefs.copy.format
   el<HTMLSelectElement>("#topic-mode").value = prefs.copy.contentTopicMode
   el<HTMLSelectElement>("#number-mode").value = prefs.copy.numberMode
@@ -208,11 +207,10 @@ async function init(): Promise<void> {
 
   el("#save-bridge-config").addEventListener("click", async () => {
     const defaultScope = el<HTMLSelectElement>("#default-scope").value as AccountScopeChoice
-    const autoFetch = el<HTMLInputElement>("#auto-fetch-blogger").checked
     currentPrefs = await savePreferences({
       ...currentPrefs,
       defaultScope,
-      autoFetchBloggerForNote: autoFetch
+      autoFetchBloggerForNote: false
     })
 
     if (!bridgeConnected) {
@@ -226,7 +224,7 @@ async function init(): Promise<void> {
       save_raw: el<HTMLInputElement>("#save-raw").checked,
       default_scope: defaultScope,
       preferences: {
-        autoFetchBloggerForNote: autoFetch
+        autoFetchBloggerForNote: false
       }
     }
     setStatus("#bridge-status", "正在保存配置…")

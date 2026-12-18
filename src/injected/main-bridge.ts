@@ -3,7 +3,6 @@ import {
   extractNoteRecord,
   normalizeKeysToSnakeCase,
   normalizeXhsIdFromUrl,
-  parseCountValue,
   unwrapVueState
 } from "../shared/xhs-extract"
 import { buildSignedXhsHeaders } from "./xhs-sign"
@@ -13,15 +12,11 @@ const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 interface BridgeState {
   notes: Map<string, Record<string, unknown>>
   bloggers: Map<string, Record<string, unknown>>
-  bloggerNoteCounts: Map<string, number>
-  lastKeyword: string
 }
 
 const cache: BridgeState = {
   notes: new Map(),
-  bloggers: new Map(),
-  bloggerNoteCounts: new Map(),
-  lastKeyword: ""
+  bloggers: new Map()
 }
 
 function getWin(): Record<string, unknown> {
@@ -37,7 +32,7 @@ function tryJsonParse(raw: string): Record<string, unknown> | null {
   }
 }
 
-function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | null, reqBody?: string): void {
+function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | null): void {
   if (!payload) return
   let pathname = ""
   let searchParams: URLSearchParams | null = null
@@ -68,26 +63,6 @@ function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | nul
     if (uid && data && typeof data === "object" && (data.basic_info || data.basicInfo || data.interactions)) {
       cache.bloggers.set(uid, data)
     }
-    return
-  }
-
-  if (pathname === "/api/sns/web/v1/search/notes") {
-    if (reqBody) {
-      const bodyObj = tryJsonParse(reqBody)
-      if (bodyObj && typeof bodyObj.keyword === "string" && bodyObj.keyword.trim()) {
-        cache.lastKeyword = bodyObj.keyword.trim()
-      }
-    }
-    return
-  }
-
-  if (pathname === "/api/sns/web/v1/search/usersearch") {
-    const users = Array.isArray(data.users) ? (data.users as Array<Record<string, unknown>>) : []
-    for (const u of users) {
-      const uid = String(u?.id || "").trim()
-      const cnt = parseCountValue(u?.note_count)
-      if (uid && cnt !== null) cache.bloggerNoteCounts.set(uid, cnt)
-    }
   }
 }
 
@@ -105,11 +80,10 @@ function installNetworkHooks(): void {
         if (reqUrl.includes("/api/sns/web/")) {
           const ct = res.headers.get("content-type") || ""
           if (ct.includes("application/json")) {
-            const reqBody = typeof args[1]?.body === "string" ? args[1].body : undefined
             void res
               .clone()
               .text()
-              .then((t) => ingestApiPayload(reqUrl, tryJsonParse(t), reqBody))
+              .then((t) => ingestApiPayload(reqUrl, tryJsonParse(t)))
               .catch(() => {})
           }
         }
@@ -132,17 +106,16 @@ function installNetworkHooks(): void {
     return (origOpen as (...a: unknown[]) => void).apply(this, [method, url, ...rest])
   }
   XMLHttpRequest.prototype.send = function (
-    this: XMLHttpRequest & { _rcUrl?: string; _rcBody?: string },
+    this: XMLHttpRequest & { _rcUrl?: string },
     body?: Document | XMLHttpRequestBodyInit | null
   ): void {
     if (this._rcUrl && this._rcUrl.includes("/api/sns/web/")) {
-      if (typeof body === "string") this._rcBody = body
       this.addEventListener(
         "load",
         () => {
           try {
             if (this.responseType === "" || this.responseType === "text") {
-              ingestApiPayload(this._rcUrl || "", tryJsonParse(this.responseText || ""), this._rcBody)
+              ingestApiPayload(this._rcUrl || "", tryJsonParse(this.responseText || ""))
             }
           } catch {
             // ignore
@@ -246,18 +219,6 @@ async function fetchSignedWebApi(
   } catch {
     return null
   }
-}
-
-function getCurrentSearchKeywords(): string[] {
-  const out: string[] = []
-  try {
-    const q = new URL(location.href).searchParams.get("keyword")
-    if (q && q.trim()) out.push(q.trim())
-  } catch {
-    // ignore
-  }
-  if (!out.length && cache.lastKeyword) out.push(cache.lastKeyword)
-  return out
 }
 
 function mergeDefinedRecord(
@@ -472,8 +433,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
       const note = extractNoteRecord({
         rawNote,
         noteId: info.id,
-        pageUrl: location.href,
-        searchKeywords: getCurrentSearchKeywords()
+        pageUrl: location.href
       })
       return {
         kind: "note",
@@ -528,25 +488,10 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
     if (!rawNote) {
       throw new Error(isGuestSession() ? "请先登录小红书账号后再采集" : "未获取到笔记数据，请刷新页面后重试")
     }
-    let rawBlogger: Record<string, unknown> | null = null
-    if (payload.includeBlogger === true) {
-      const normalized = normalizeKeysToSnakeCase(rawNote) as Record<string, unknown>
-      const userObj = (normalized.user || {}) as Record<string, unknown>
-      const uid = String(userObj.user_id || "").trim()
-      if (uid) {
-        const token = String(userObj.xsec_token || normalized.xsec_token || "").trim()
-        const hint = token
-          ? `${location.origin}/user/profile/${uid}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_note`
-          : `${location.origin}/user/profile/${uid}`
-        rawBlogger = await resolveRawBlogger(uid, hint, true)
-      }
-    }
     return extractNoteRecord({
       rawNote,
-      rawBlogger,
       noteId,
-      pageUrl: location.href,
-      searchKeywords: getCurrentSearchKeywords()
+      pageUrl: location.href
     })
   }
 
@@ -557,16 +502,10 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
     if (!rawBlogger) {
       throw new Error(isGuestSession() ? "请先登录小红书账号后再采集" : "未获取到博主数据，请刷新页面后重试")
     }
-    const state = readInitialState()
-    const stateNotes = ((state?.user as Record<string, unknown> | undefined)?.notes || []) as unknown[]
-    const firstPageNotes = Array.isArray(stateNotes[0]) ? (stateNotes[0] as unknown[]).length : 0
-    const knownCount = cache.bloggerNoteCounts.get(userId) ?? null
     return extractBloggerRecord({
       rawBlogger,
       userId,
-      pageUrl: location.href,
-      searchNoteCount: knownCount ?? (firstPageNotes > 0 ? firstPageNotes : null),
-      searchKeywords: getCurrentSearchKeywords()
+      pageUrl: location.href
     })
   }
 

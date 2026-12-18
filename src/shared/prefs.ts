@@ -1,7 +1,15 @@
-import { DEFAULT_COPY_PREFS, DEFAULT_PREFS } from "./fields"
+import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, DEFAULT_PREFS, NOTE_COLUMNS } from "./fields"
 import type { CopyPreferences, ExtensionPreferences } from "./types"
 
 const STORAGE_PREFS_KEY = "redclipper_preferences"
+const VALID_NOTE_FIELD_KEYS = new Set(NOTE_COLUMNS.map((c) => c.key))
+const VALID_BLOGGER_FIELD_KEYS = new Set(BLOGGER_COLUMNS.map((c) => c.key))
+
+function sanitizeFieldKeys(raw: unknown, valid: Set<string>, fallback: string[]): string[] {
+  if (!Array.isArray(raw)) return [...fallback]
+  const filtered = raw.map(String).filter((k) => valid.has(k))
+  return filtered.length ? filtered : [...fallback]
+}
 
 export function mergePreferences(raw: unknown): ExtensionPreferences {
   if (!raw || typeof raw !== "object") {
@@ -41,14 +49,12 @@ export function mergePreferences(raw: unknown): ExtensionPreferences {
         rawCopy.durationMode === "seconds" || rawCopy.durationMode === "clock"
           ? rawCopy.durationMode
           : "human",
-      noteFields:
-        Array.isArray(rawCopy.noteFields) && rawCopy.noteFields.length
-          ? rawCopy.noteFields.map(String)
-          : [...DEFAULT_COPY_PREFS.noteFields],
-      bloggerFields:
-        Array.isArray(rawCopy.bloggerFields) && rawCopy.bloggerFields.length
-          ? rawCopy.bloggerFields.map(String)
-          : [...DEFAULT_COPY_PREFS.bloggerFields]
+      noteFields: sanitizeFieldKeys(rawCopy.noteFields, VALID_NOTE_FIELD_KEYS, DEFAULT_COPY_PREFS.noteFields),
+      bloggerFields: sanitizeFieldKeys(
+        rawCopy.bloggerFields,
+        VALID_BLOGGER_FIELD_KEYS,
+        DEFAULT_COPY_PREFS.bloggerFields
+      )
     }
   }
 }

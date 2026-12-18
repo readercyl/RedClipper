@@ -5,7 +5,6 @@ import {
   extractNoteRecord,
   normalizeXhsIdFromUrl,
   parseCountValue,
-  parseWebVtt,
   unwrapVueState
 } from "../src/shared/xhs-extract"
 
@@ -46,15 +45,13 @@ describe("xhs-extract", () => {
     ).toEqual({ kind: "creator", id: "5e539a000000000001008331" })
   })
 
-  it("extracts full 29-field note record including enriched blogger metrics", () => {
+  it("extracts streamlined 20-field note record and 13-field blogger record cleanly", () => {
     const rawNote = {
       note_id: "6a9d6e5700000000250376f0",
       type: "video",
       title: "一句话讲清楚AI工作流",
       desc: "实操演示 #AI工具[话题]# #工作流[话题]#",
       time: 1765958400000,
-      last_update_time: 1765962000000,
-      ip_location: "广东",
       tag_list: [{ type: "topic", name: "AI工具" }, { type: "topic", name: "工作流" }],
       interact_info: {
         liked_count: "1.5万",
@@ -71,8 +68,7 @@ describe("xhs-extract", () => {
       video: {
         consumer: { origin_video_key: "stream/test-video-key" },
         capa: { duration: 42 },
-        media: { stream: { h264: [{ master_url: "https://fallback.example/v.mp4", width: 1080, height: 1920, audio_bitrate: 128 }] } },
-        subtitles: { source: [{ url: "https://sub.example/caption.vtt" }] }
+        media: { stream: { h264: [{ master_url: "https://fallback.example/v.mp4", width: 1080, height: 1920, audio_bitrate: 128 }] } }
       }
     }
     const rawBlogger = {
@@ -88,21 +84,13 @@ describe("xhs-extract", () => {
         { type: "fans", count: "15.9万" },
         { type: "interaction", count: "53.6万" },
         { type: "follows", count: "120" }
-      ],
-      tags: [
-        { tag_type: "profession", name: "程序员" },
-        { tag_type: "location", name: "深圳" },
-        { tag_type: "info", name: "天秤座" },
-        { tag_type: "college", name: "示例大学" }
       ]
     }
 
     const note = extractNoteRecord({
       rawNote,
-      rawBlogger,
       noteId: "6a9d6e5700000000250376f0",
       pageUrl: "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376f0?xsec_token=abc",
-      videoTranscript: parseWebVtt("WEBVTT\n\n1\n00:00:00.000 --> 00:00:02.000\n第一句字幕\n"),
       collectedAt: 1765965600000
     })
 
@@ -110,42 +98,34 @@ describe("xhs-extract", () => {
     expect(note.type).toBe("视频")
     expect(note.liked_count).toBe(15000)
     expect(note.share_count).toBe(410)
-    expect(note["user.red_id"]).toBe("demo_red_1")
-    expect(note["user.fans_count"]).toBe(159000)
-    expect(note["user.interaction_count"]).toBe(536000)
+    expect(note["user.user_id"]).toBe("5e539a000000000001008331")
+    expect(note["user.nickname"]).toBe("示例博主")
     expect(note.duration).toBe(42)
     expect(note.video_play_url).toBe("https://sns-video-bd.xhscdn.com/stream/test-video-key")
-    expect(note.video_transcript).toBe("第一句字幕")
-    expect(note.video_subtitle_url).toBe("https://sub.example/caption.vtt")
 
     const blogger = extractBloggerRecord({
       rawBlogger,
       userId: "5e539a000000000001008331",
       pageUrl: "https://www.xiaohongshu.com/user/profile/5e539a000000000001008331",
-      searchNoteCount: 88,
       collectedAt: 1765965600000
     })
 
     expect(blogger.pgy_url).toBe("https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/5e539a000000000001008331")
+    expect(blogger.red_id).toBe("demo_red_1")
     expect(blogger.gender).toBe("女")
     expect(blogger.fans_count).toBe(159000)
     expect(blogger.follows_count).toBe(120)
-    expect(blogger.profession_tag).toBe("程序员")
-    expect(blogger.location_tag).toBe("深圳")
-    expect(blogger.birthday_tag).toBe("天秤座")
-    expect(blogger.college_tag).toBe("示例大学")
-    expect(blogger.note_count).toBe(88)
+    expect(blogger.interaction_count).toBe(536000)
+    expect(blogger.ip_location).toBe("广东")
   })
 
-  it("extracts camelCase __INITIAL_STATE__ note covers, video streams, ipLocation, and blogger fields", () => {
+  it("extracts camelCase __INITIAL_STATE__ note covers, image counts, and video streams", () => {
     const camelNote = {
       noteId: "6adda229000000002403629e",
       type: "video",
       title: "5个神级Skill，装完Codex直接开挂！",
       desc: "实操 #Codex[话题]#",
       time: 1792909865000,
-      lastUpdateTime: 1792910000000,
-      ipLocation: "广东",
       interactInfo: {
         likedCount: "2万",
         collectedCount: "4万",
@@ -173,35 +153,31 @@ describe("xhs-extract", () => {
         }
       }
     }
-    const camelBlogger = {
-      basicInfo: {
-        nickname: "老麦不废话",
-        redId: "laomai_ai",
-        desc: "专注AI提效",
-        ipLocation: "广东",
-        gender: 0
-      },
-      interactions: [
-        { type: "fans", count: "5.2万" },
-        { type: "interaction", count: "20万" }
-      ],
-      tags: [{ tagType: "profession", name: "产品经理" }]
-    }
 
     const res = extractNoteRecord({
       rawNote: camelNote,
-      rawBlogger: camelBlogger,
       noteId: "6adda229000000002403629e",
       pageUrl: "https://www.xiaohongshu.com/explore/6adda229000000002403629e"
     })
 
     expect(res.note_cover).toBe("https://sns-img-bd.xhscdn.com/1040g008abc?imageView2/format/jpg")
     expect(res.video_play_url).toBe("https://sns-video-bd.xhscdn.com/stream/camel-video-key")
-    expect(res.ip_location).toBe("广东")
-    expect(res.update_time).toBe(1792910000000)
-    expect(res["user.red_id"]).toBe("laomai_ai")
-    expect(res["user.fans_count"]).toBe(52000)
-    expect(res["user.interaction_count"]).toBe(200000)
-    expect(res["user.desc"]).toBe("专注AI提效")
+    expect(res.share_count).toBe(4714)
+
+    const imgNote = extractNoteRecord({
+      rawNote: {
+        noteId: "6a9d6e5700000000250376f9",
+        type: "normal",
+        title: "图文测试",
+        imageList: [
+          { urlDefault: "https://sns-webpic-qc.xhscdn.com/2026/a/01e!nd" },
+          { urlDefault: "https://sns-webpic-qc.xhscdn.com/2026/a/02e!nd" }
+        ]
+      },
+      pageUrl: "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376f9"
+    })
+    expect(imgNote.type).toBe("图文")
+    expect(imgNote.image_count).toBe(2)
+    expect(imgNote.image_urls.split("\n")).toHaveLength(2)
   })
 })

@@ -269,15 +269,6 @@ chrome.runtime.onMessage.addListener(
             sendResponse({ ok: true, data: out })
             return
           }
-          case "FETCH_TEXT": {
-            const r = await fetch(message.url)
-            if (!r.ok) {
-              sendResponse({ ok: false, error: `请求失败 (${r.status})` })
-              return
-            }
-            sendResponse({ ok: true, data: await r.text() })
-            return
-          }
           case "CHECK_UPDATE": {
             const update = await checkGitHubUpdate(message.currentVersion)
             if (update) {
