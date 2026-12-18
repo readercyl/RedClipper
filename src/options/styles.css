@@ -45,12 +45,11 @@ body {
   width: 44px;
   height: 44px;
   border-radius: 12px;
-  background: var(--accent);
+  background: linear-gradient(145deg, #ff3452, #da1c3c);
   color: #fff;
-  font-weight: 700;
-  font-size: 20px;
   display: grid;
   place-items: center;
+  box-shadow: 0 4px 12px rgba(232, 53, 77, 0.25);
 }
 
 .eyebrow {
@@ -225,7 +224,33 @@ select:focus {
   display: flex;
   gap: 18px;
   flex-wrap: wrap;
-  margin-top: 12px;
+}
+
+.advanced-fold {
+  margin-top: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: #faf9f6;
+}
+
+.advanced-fold summary {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.advanced-fold[open] summary {
+  margin-bottom: 10px;
+  color: var(--ink);
+}
+
+.advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .field-tabs {

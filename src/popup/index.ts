@@ -158,7 +158,7 @@ async function init(): Promise<void> {
   } else {
     pill.textContent = "未连本机"
     pill.className = "pill warn"
-    footDir.textContent = "未连本机桥接，请点右上角设置按指引注册"
+    footDir.textContent = "未连接本机服务，点右上角设置可查看连接方式"
   }
 
   if (recentRes?.ok) {

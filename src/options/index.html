@@ -4,38 +4,46 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RedClipper 设置</title>
+    <link rel="icon" type="image/png" href="../icons/icon-48.png" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="page">
       <aside class="rail">
-        <div class="brand-mark">R</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path
+              d="M6.5 4.2C6.5 3.26 7.26 2.5 8.2 2.5H15.8C16.74 2.5 17.5 3.26 17.5 4.2V20.2C17.5 20.86 16.76 21.24 16.22 20.86L12 17.85L7.78 20.86C7.24 21.24 6.5 20.86 6.5 20.2V4.2Z"
+              fill="#ffffff"
+            />
+            <path d="M12 7.4V12.6M9.4 10H14.6" stroke="#E82846" stroke-width="2.1" stroke-linecap="round" />
+          </svg>
+        </div>
         <div>
           <p class="eyebrow">RedClipper</p>
           <h1>小红书对标采集</h1>
-          <p class="tagline">把刷到的笔记与博主完整字段，一键收进本地对标库。</p>
+          <p class="tagline">把刷到的笔记和博主一键收进本地对标库，也支持快速复制发给团队或粘贴到表格。</p>
         </div>
         <div class="rail-meta">
-          <span>Chrome 扩展</span>
+          <span>浏览器扩展</span>
           <span>v<b id="rail-version">0.1.7</b></span>
         </div>
       </aside>
 
       <main>
         <header class="intro">
-          <p class="eyebrow">Preferences</p>
-          <h2>设置与在线升级</h2>
-          <p>配置本地对标库保存目录、复制字段格式，并直接从 GitHub Releases 检查与升级扩展。</p>
+          <h2>扩展设置</h2>
+          <p>调整数据保存位置、默认复制内容，以及检查扩展是否有新版本。</p>
         </header>
 
         <section class="card" aria-labelledby="bridge-title">
           <div class="section-heading">
-            <div><span class="number">01</span><h3 id="bridge-title">本地对标库与桥接</h3></div>
+            <div><span class="number">01</span><h3 id="bridge-title">保存位置与默认账号</h3></div>
             <span id="bridge-badge" class="quiet">检测中…</span>
           </div>
 
           <div id="install-guide" class="guide-box" hidden>
-            <p class="guide-title">尚未检测到本机桥接程序，首次使用请在终端执行下面一行安装命令：</p>
+            <p class="guide-title">尚未连接本机助手，首次使用请在终端执行下面一行命令：</p>
             <div class="cmd-row">
               <code id="install-cmd">bash "&lt;解压后的插件文件夹&gt;/host/install.sh"</code>
               <button id="copy-install-cmd" class="button" type="button">复制命令</button>
@@ -43,17 +51,12 @@
           </div>
 
           <div class="fields">
-            <label>
-              <span>本地保存目录（data_dir）</span>
-              <input id="data-dir" type="text" placeholder="例如 ~/Documents/RedClipperData" />
-            </label>
-
-            <label>
-              <span>扩展加载目录（install_dir，用于在线自动覆写升级）</span>
-              <input id="install-dir" type="text" placeholder="Chrome 中加载的扩展文件夹路径（含 manifest.json）" />
-            </label>
-
             <div class="two-col">
+              <label>
+                <span>数据保存文件夹</span>
+                <input id="data-dir" type="text" placeholder="选择本地保存目录" />
+              </label>
+
               <label>
                 <span>默认归属账号</span>
                 <select id="default-scope">
@@ -62,73 +65,86 @@
                   <option value="青城 AIGC">青城 AIGC</option>
                 </select>
               </label>
-
-              <label>
-                <span>原始全字段归档目录（留空则自动放在目标目录旁）</span>
-                <input id="raw-dir" type="text" placeholder="可选，留空自动" />
-              </label>
             </div>
 
-            <label class="toggle-line">
-              <input id="save-raw" type="checkbox" checked />
-              <span>同时保留每条采集的完整原始字段 JSON</span>
-            </label>
+            <details class="advanced-fold">
+              <summary>高级路径设置（一般不用修改）</summary>
+              <div class="advanced-body">
+                <label>
+                  <span>扩展加载目录（供在线自动覆写升级使用）</span>
+                  <input id="install-dir" type="text" placeholder="浏览器中加载的扩展目录路径" />
+                </label>
+
+                <label>
+                  <span>原始备份目录（留空则自动放在保存文件夹旁）</span>
+                  <input id="raw-dir" type="text" placeholder="可选，留空自动" />
+                </label>
+
+                <label class="toggle-line">
+                  <input id="save-raw" type="checkbox" checked />
+                  <span>保留每条采集的原始完整数据备份（方便排障）</span>
+                </label>
+              </div>
+            </details>
           </div>
 
           <div class="button-row">
-            <button id="save-bridge-config" class="button primary" type="button">保存配置</button>
-            <button id="recheck-bridge" class="button" type="button">重新检测连接</button>
-            <button id="align-browser-dir" class="button" type="button" hidden>对齐浏览器加载目录</button>
+            <button id="save-bridge-config" class="button primary" type="button">保存设置</button>
+            <button id="recheck-bridge" class="button" type="button">检查连接</button>
+            <button id="align-browser-dir" class="button" type="button" hidden>一键对齐扩展目录</button>
             <span id="bridge-status" class="inline-status" role="status"></span>
           </div>
         </section>
 
         <section class="card" aria-labelledby="copy-title">
           <div class="section-heading">
-            <div><span class="number">02</span><h3 id="copy-title">复制格式与字段</h3></div>
-            <button id="reset-fields" class="text-button" type="button">恢复全字段默认</button>
+            <div><span class="number">02</span><h3 id="copy-title">复制格式与导出字段</h3></div>
+            <button id="reset-fields" class="text-button" type="button">恢复默认字段</button>
           </div>
 
           <div class="two-col">
             <label>
               <span>默认复制格式</span>
               <select id="copy-format">
-                <option value="default">键值对文本（字段名：值）</option>
-                <option value="json">JSON 对象</option>
-                <option value="csv">CSV 表格</option>
-                <option value="tsv">TSV（直贴 Excel / 飞书表）</option>
+                <option value="default">常规文本（适合发聊天 / 直接导入）</option>
+                <option value="tsv">表格粘贴格式（直贴 Excel / 飞书）</option>
+                <option value="csv">逗号分隔表格（CSV）</option>
+                <option value="json">程序格式（JSON）</option>
               </select>
             </label>
             <label>
-              <span>正文话题格式</span>
+              <span>正文话题怎么处理</span>
               <select id="topic-mode">
                 <option value="keep">保留原文</option>
-                <option value="normalizeTopics">移除 [话题] 标识</option>
-                <option value="removeTopics">移除末尾话题文本</option>
+                <option value="normalizeTopics">去掉 [话题] 标识</option>
+                <option value="removeTopics">去掉正文末尾话题</option>
               </select>
             </label>
             <label>
-              <span>数值格式</span>
+              <span>数字怎么显示</span>
               <select id="number-mode">
-                <option value="raw">原始整数（推荐）</option>
-                <option value="wan">万（纯数值）</option>
-                <option value="wanSuffix">万（带 w 后缀）</option>
+                <option value="raw">完整数字（如 12500，推荐）</option>
+                <option value="wan">换算为万（如 1.25）</option>
+                <option value="wanSuffix">带万字缩写（如 1.25w）</option>
               </select>
             </label>
             <label>
-              <span>视频时长格式</span>
+              <span>视频时长怎么显示</span>
               <select id="duration-mode">
-                <option value="human">自然时长（1分23秒）</option>
-                <option value="seconds">原始秒数</option>
-                <option value="clock">计时格式（00:01:23）</option>
+                <option value="human">文字时长（如 1分23秒）</option>
+                <option value="clock">计时格式（如 00:01:23）</option>
+                <option value="seconds">纯秒数（如 83）</option>
               </select>
             </label>
           </div>
 
-          <div class="sub-toggles">
-            <label class="toggle-line"><input id="skip-header" type="checkbox" /><span>CSV/TSV 复制时跳过表头</span></label>
-            <label class="toggle-line"><input id="json-raw" type="checkbox" /><span>JSON 复制时使用原始数字与秒数</span></label>
-          </div>
+          <details class="advanced-fold">
+            <summary>表格与程序格式附加项</summary>
+            <div class="sub-toggles">
+              <label class="toggle-line"><input id="skip-header" type="checkbox" /><span>粘贴表格时不带第一行标题</span></label>
+              <label class="toggle-line"><input id="json-raw" type="checkbox" /><span>程序格式保留纯数字与秒数</span></label>
+            </div>
+          </details>
 
           <div class="field-tabs">
             <button type="button" class="tab-btn active" data-ftab="note">笔记信息字段（<b id="note-count">20</b>）</button>
@@ -138,27 +154,27 @@
           <div id="blogger-fields-grid" class="fields-grid" hidden></div>
 
           <div class="button-row">
-            <button id="save-copy-prefs" class="button primary" type="button">保存复制偏好</button>
+            <button id="save-copy-prefs" class="button primary" type="button">保存复制设置</button>
             <span id="copy-status" class="inline-status" role="status"></span>
           </div>
         </section>
 
         <section class="card update-card" aria-labelledby="update-title">
           <div class="section-heading">
-            <div><span class="number">03</span><h3 id="update-title">版本与在线升级</h3></div>
+            <div><span class="number">03</span><h3 id="update-title">检查与更新版本</h3></div>
             <span class="version-pill">v<b id="current-version">0.1.7</b></span>
           </div>
-          <p class="update-copy" id="install-dir-line">安装目录：连接本机桥接后可自动校验并一键覆写升级（GitHub: readercyl/RedClipper）。</p>
+          <p class="update-copy" id="install-dir-line">点击下方按钮检查更新；发现新版本后可一键升级并重载扩展。</p>
           <div class="button-row">
             <button id="check-update" class="button primary" type="button">检查更新</button>
             <button id="apply-update" class="button upgrade" type="button" hidden>一键升级</button>
             <button id="reload-extension" class="button upgrade" type="button" hidden>立即重载扩展</button>
-            <a id="download-update" class="button download" href="#" target="_blank" rel="noreferrer" hidden>手动下载 ZIP</a>
+            <a id="download-update" class="button download" href="#" target="_blank" rel="noreferrer" hidden>手动下载安装包</a>
             <span id="update-status" class="inline-status" role="status"></span>
           </div>
         </section>
 
-        <footer>采集数据仅保存在你指定的本机目录；扩展升级源为 GitHub Releases（readercyl/RedClipper）。</footer>
+        <footer>所有采集数据仅保存在你指定的电脑目录中，不会上传到第三方服务器。</footer>
       </main>
     </div>
     <script src="index.js"></script>

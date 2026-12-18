@@ -70,7 +70,7 @@ function readCheckedKeys(containerSel: string): string[] {
 }
 
 async function refreshBridge(): Promise<NativeBridgeStatus | null> {
-  setStatus("#bridge-status", "正在检测本机桥接…")
+  setStatus("#bridge-status", "正在检查连接…")
   const res = (await chrome.runtime.sendMessage({
     type: "BRIDGE_STATUS"
   })) as BridgeResponse<NativeBridgeStatus>
@@ -90,7 +90,7 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     applyCopyPrefsToForm(currentPrefs)
     const availScopes = res.data.availableScopes || ["青城 AI", "青城 AIGC"]
     renderScopeOptions(availScopes, cfg.default_scope || currentPrefs.defaultScope)
-    const modeName = res.data.mode === "workbench" ? "已对接自媒体工作台" : "本地文件夹模式"
+    const modeName = res.data.mode === "workbench" ? "已连接工作台" : "本地目录模式"
     badge.textContent = `${modeName} · 笔记 ${res.data.notesCount ?? 0} / 博主 ${res.data.creatorsCount ?? 0}`
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
@@ -99,12 +99,10 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     detectedBrowserDir = res.data.browserInstallDir || ""
     if (detectedBrowserDir && cfg.install_dir !== detectedBrowserDir) {
       alignBtn.hidden = false
-      installLine.textContent = `当前 install_dir：${cfg.install_dir || "未设置"}（检测到浏览器加载目录：${detectedBrowserDir}，建议点击「对齐浏览器加载目录」）`
+      installLine.textContent = "当前保存的扩展目录与浏览器加载位置不一致，建议点上方「一键对齐扩展目录」。"
     } else {
       alignBtn.hidden = true
-      if (cfg.install_dir) {
-        installLine.textContent = `安装目录：${cfg.install_dir}（GitHub: ${cfg.github_repo || "readercyl/RedClipper"}）`
-      }
+      installLine.textContent = "点击下方按钮检查更新；发现新版本后可一键升级并重载扩展。"
     }
     if (res.data.diskVersion && compareVersions(res.data.diskVersion, runningVer) > 0) {
       reloadBtn.textContent = `立即重载启用 v${res.data.diskVersion}`
@@ -112,23 +110,23 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
       if (!el("#update-status").textContent) {
         setStatus(
           "#update-status",
-          `检测到磁盘目录已是 v${res.data.diskVersion}，点击「立即重载」即可生效`,
+          `检测到本地已准备好 v${res.data.diskVersion}，点「立即重载扩展」即可生效`,
           "ok"
         )
       }
     } else {
       reloadBtn.hidden = true
     }
-    setStatus("#bridge-status", "本机桥接正常", "ok")
+    setStatus("#bridge-status", "连接正常", "ok")
     return res.data
   } else {
     bridgeConnected = false
     detectedBrowserDir = ""
     alignBtn.hidden = true
     reloadBtn.hidden = true
-    badge.textContent = "未连接本机桥接"
+    badge.textContent = "未连接本机服务"
     guide.hidden = false
-    const errMsg = res && !res.ok ? res.error : res?.data?.error || "未安装本机桥接"
+    const errMsg = res && !res.ok ? res.error : res?.data?.error || "未安装本机连接服务"
     setStatus("#bridge-status", errMsg, "err")
     return null
   }
@@ -172,7 +170,7 @@ async function init(): Promise<void> {
     } else if (bridgeStatus?.diskVersion && compareVersions(bridgeStatus.diskVersion, pendingTarget) >= 0) {
       setStatus(
         "#update-status",
-        `install_dir 已更新为 v${bridgeStatus.diskVersion}，但 Chrome 当前运行的扩展目录仍是 v${version}；请核对上方 install_dir 是否为浏览器加载的文件夹，或在该目录运行 host/install.sh。`,
+        `磁盘文件已更新到 v${bridgeStatus.diskVersion}，但当前加载目录位置不一致，请点上方「一键对齐扩展目录」。`,
         "err"
       )
     } else {
@@ -192,7 +190,7 @@ async function init(): Promise<void> {
 
   el("#align-browser-dir").addEventListener("click", async () => {
     if (!detectedBrowserDir) return
-    setStatus("#bridge-status", "正在对齐浏览器加载目录…")
+    setStatus("#bridge-status", "正在对齐扩展目录…")
     const res = (await chrome.runtime.sendMessage({
       type: "BRIDGE_SET_CONFIG",
       patch: { install_dir: detectedBrowserDir }
@@ -202,7 +200,7 @@ async function init(): Promise<void> {
       return
     }
     await refreshBridge()
-    setStatus("#bridge-status", "已对齐浏览器加载目录", "ok")
+    setStatus("#bridge-status", "已对齐扩展目录", "ok")
   })
 
   el("#save-bridge-config").addEventListener("click", async () => {
@@ -214,7 +212,7 @@ async function init(): Promise<void> {
     })
 
     if (!bridgeConnected) {
-      setStatus("#bridge-status", "已保存扩展偏好；连接本机桥接后可保存本地目录", "ok")
+      setStatus("#bridge-status", "已保存扩展设置；连接本机服务后可保存本地目录", "ok")
       return
     }
     const patch: Partial<BridgeConfig> = {
@@ -227,7 +225,7 @@ async function init(): Promise<void> {
         autoFetchBloggerForNote: false
       }
     }
-    setStatus("#bridge-status", "正在保存配置…")
+    setStatus("#bridge-status", "正在保存设置…")
     const res = (await chrome.runtime.sendMessage({
       type: "BRIDGE_SET_CONFIG",
       patch
@@ -237,7 +235,7 @@ async function init(): Promise<void> {
       return
     }
     await refreshBridge()
-    setStatus("#bridge-status", "本地目录与配置已更新", "ok")
+    setStatus("#bridge-status", "设置与保存目录已更新", "ok")
   })
 
   document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
@@ -261,7 +259,7 @@ async function init(): Promise<void> {
       }
     }
     applyCopyPrefsToForm(currentPrefs)
-    setStatus("#copy-status", "已恢复默认全字段（点击保存生效）")
+    setStatus("#copy-status", "已恢复默认字段（记得点下方保存）")
   })
 
   el("#save-copy-prefs").addEventListener("click", async () => {
@@ -296,7 +294,7 @@ async function init(): Promise<void> {
         }
       })
     }
-    setStatus("#copy-status", "复制偏好已保存并同步本机", "ok")
+    setStatus("#copy-status", "复制设置已保存", "ok")
   })
 
   const checkBtn = el<HTMLButtonElement>("#check-update")
@@ -311,7 +309,7 @@ async function init(): Promise<void> {
   })
 
   checkBtn.addEventListener("click", async () => {
-    setStatus("#update-status", "正在检查 GitHub Releases…")
+    setStatus("#update-status", "正在检查新版本…")
     applyBtn.hidden = true
     dlLink.hidden = true
     const res = (await chrome.runtime.sendMessage({
@@ -342,7 +340,7 @@ async function init(): Promise<void> {
     if (!pendingUpdate) return
     applyBtn.disabled = true
     checkBtn.disabled = true
-    setStatus("#update-status", `正在下载并校验 v${pendingUpdate.version}…`)
+    setStatus("#update-status", `正在准备 v${pendingUpdate.version}…`)
     const res = (await chrome.runtime.sendMessage({
       type: "APPLY_UPDATE",
       update: pendingUpdate
@@ -350,7 +348,7 @@ async function init(): Promise<void> {
     if (!res?.ok) {
       applyBtn.disabled = false
       checkBtn.disabled = false
-      setStatus("#update-status", res?.error || "自动升级失败，可尝试手动下载 ZIP", "err")
+      setStatus("#update-status", res?.error || "升级未成功，可点旁边的手动下载安装包", "err")
       return
     }
     setStatus("#update-status", `已升级到 v${res.data.version}，正在重载扩展…`, "ok")
