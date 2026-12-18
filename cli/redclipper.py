@@ -1,0 +1,1275 @@
+#!/usr/bin/env python3
+"""RedClipper local bridge, Chrome Native Messaging host, CLI, and GitHub updater.
+
+Pure Python 3 stdlib (zero third-party runtime dependencies).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import csv
+import datetime as dt
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import sys
+import tempfile
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+HOST_VERSION = "0.1.0"
+NATIVE_HOST_NAME = "com.qingcheng.redclipper"
+EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
+DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
+
+CONFIG_DIR = Path(os.environ.get("REDCLIPPER_CONFIG_DIR", str(Path.home() / ".config" / "redclipper"))).expanduser()
+CONFIG_PATH = CONFIG_DIR / "config.json"
+
+VALID_SCOPES = ("青城 AI", "青城 AIGC")
+ALLOWED_SCOPE_CHOICES = ("auto", "青城 AI", "青城 AIGC")
+MAX_NATIVE_MESSAGE_BYTES = 16 * 1024 * 1024
+
+AIGC_KEYWORDS = (
+    "aigc", "midjourney", "mj", "comfyui", "stable diffusion", "sd", "flux",
+    "sora", "runway", "kling", "可灵", "即梦", "海螺", "生图", "修图",
+    "生视频", "ai视频", "ai短剧", "运镜", "数字人", "换脸", "绘画", "分镜",
+)
+AI_TOOL_KEYWORDS = (
+    "claude", "codex", "cursor", "windsurf", "antigravity", "mcp", "skill",
+    "agent", "工作流", "编程", "代码", "提示词", "自动化", "效率", "插件",
+    "命令行", "cli", "obsidian", "飞书", "python", "ai工具", "测评",
+)
+
+
+def now_utc_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def now_cn_iso(ts_ms: Optional[int] = None) -> str:
+    tz = dt.timezone(dt.timedelta(hours=8))
+    if ts_ms and ts_ms > 0:
+        return dt.datetime.fromtimestamp(ts_ms / 1000.0, tz=tz).isoformat(timespec="seconds")
+    return dt.datetime.now(tz=tz).isoformat(timespec="seconds")
+
+
+def clean_key(val: Any) -> str:
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(val or "")).lower())
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    if not path.is_file():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def atomic_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp_name, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
+def default_install_dir() -> str:
+    here = Path(__file__).resolve()
+    if here.parent.name == "host" and (here.parent.parent / "manifest.json").is_file():
+        return str(here.parent.parent)
+    dist_dir = here.parent.parent / "dist"
+    if (dist_dir / "manifest.json").is_file():
+        return str(dist_dir)
+    return ""
+
+
+def default_config() -> Dict[str, Any]:
+    return {
+        "data_dir": str((Path.home() / "RedClipperData").resolve()),
+        "raw_dir": "",
+        "save_raw": True,
+        "default_scope": "auto",
+        "install_dir": default_install_dir(),
+        "github_repo": DEFAULT_GITHUB_REPO,
+    }
+
+
+def load_config() -> Dict[str, Any]:
+    cfg = default_config()
+    if CONFIG_PATH.is_file():
+        try:
+            loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                for k, v in loaded.items():
+                    if k in cfg and v is not None:
+                        cfg[k] = v
+        except Exception:
+            pass
+    if not cfg.get("install_dir"):
+        cfg["install_dir"] = default_install_dir()
+    return cfg
+
+
+def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = load_config()
+    for key in ("data_dir", "raw_dir", "install_dir", "github_repo"):
+        if key in patch and patch[key] is not None:
+            val = str(patch[key]).strip()
+            if key in ("data_dir", "raw_dir", "install_dir") and val:
+                val = str(Path(val).expanduser().resolve())
+            cfg[key] = val
+    if "save_raw" in patch and patch["save_raw"] is not None:
+        cfg["save_raw"] = bool(patch["save_raw"])
+    if "default_scope" in patch and patch["default_scope"] is not None:
+        sc = normalize_scope_choice(str(patch["default_scope"]))
+        cfg["default_scope"] = sc
+    if not cfg["data_dir"]:
+        raise ValueError("data_dir 不能为空")
+    atomic_json(CONFIG_PATH, cfg)
+    return cfg
+
+
+def normalize_scope_choice(raw: str) -> str:
+    s = str(raw or "").strip()
+    if s.lower() in ("", "auto", "自动"):
+        return "auto"
+    if s.lower() in ("ai", "青城 ai", "青城ai"):
+        return "青城 AI"
+    if s.lower() in ("aigc", "青城 aigc", "青城aigc"):
+        return "青城 AIGC"
+    raise ValueError("归属账号只支持 auto / 青城 AI / 青城 AIGC")
+
+
+def detect_data_mode(data_dir: Path) -> str:
+    cfg_file = data_dir / "config.json"
+    if cfg_file.is_file():
+        try:
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and str(data.get("schema", "")).startswith("ai-media-workbench"):
+                return "workbench"
+        except Exception:
+            pass
+    if (data_dir / "cases.json").is_file() and (data_dir / "creators.json").is_file():
+        return "workbench"
+    return "folder"
+
+
+@contextlib.contextmanager
+def data_lock(data_dir: Path):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    lock_dir = data_dir / ".ai"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "store.lock"
+    with lock_path.open("a+b") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def ensure_tables(data_dir: Path) -> None:
+    for fname in ("cases.json", "creators.json"):
+        p = data_dir / fname
+        if not p.exists():
+            atomic_json(p, [])
+
+
+def resolve_raw_dir(cfg: Dict[str, Any], data_dir: Path) -> Path:
+    custom = str(cfg.get("raw_dir") or "").strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    if detect_data_mode(data_dir) == "workbench":
+        return data_dir / ".ai" / "redclipper_raw"
+    return data_dir / "raw"
+
+
+def parse_int_metric(val: Any) -> Optional[int]:
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        return max(0, int(round(val)))
+    s = str(val).replace(",", "").replace("+", "").strip()
+    if not s or s in ("-", "—", "无", "未知"):
+        return None
+    m = re.fullmatch(r"([+-]?[\d.]+)\s*([万千kKwW亿]?)", s)
+    if not m:
+        return None
+    mult = {"万": 10000, "w": 10000, "千": 1000, "k": 1000, "亿": 100000000}.get(m.group(2).lower(), 1)
+    return max(0, int(round(float(m.group(1)) * mult)))
+
+
+def format_duration_text(sec: Any) -> str:
+    if sec is None or sec == "":
+        return ""
+    try:
+        total = int(round(float(sec)))
+    except (TypeError, ValueError):
+        return ""
+    if total < 0:
+        return ""
+    h = total // 3600
+    m = (total % 3600) // 60
+    s = total % 60
+    if h > 0:
+        return f"{h}小时{m}分{s}秒"
+    if m > 0:
+        return f"{m}分{s}秒"
+    return f"{s}秒"
+
+
+def normalize_hashtags(raw_tags: Any, content: str = "") -> List[str]:
+    parts: List[str] = []
+    if isinstance(raw_tags, list):
+        parts = [str(x).strip() for x in raw_tags if str(x).strip()]
+    elif isinstance(raw_tags, str) and raw_tags.strip():
+        parts = [x.strip() for x in re.split(r"[,，、\s\n]+", raw_tags) if x.strip()]
+    elif content:
+        parts = [m.group(1).strip() for m in re.finditer(r"#([^#\s\[\]【】]+?)(?:\[话题\]#|\s|#|$)", content)]
+    cleaned: List[str] = []
+    seen = set()
+    for p in parts:
+        t = re.sub(r"\[话题\]#?$", "", p.lstrip("#")).strip()
+        if t and t.lower() not in seen:
+            seen.add(t.lower())
+            cleaned.append("#" + t[:28])
+    return cleaned[:15]
+
+
+def classify_scope_text(text: str, cases: List[Dict[str, Any]], creators: List[Dict[str, Any]], author_hint: str = "") -> str:
+    low = text.lower()
+    if author_hint:
+        norm_author = clean_key(author_hint)
+        for cr in creators:
+            if clean_key(cr.get("name", "")) == norm_author:
+                sc = cr.get("account_scope")
+                if sc in VALID_SCOPES:
+                    return sc
+
+    aigc_score = sum(2 for kw in AIGC_KEYWORDS if kw in low)
+    ai_score = sum(2 for kw in AI_TOOL_KEYWORDS if kw in low)
+
+    tokens = set(re.findall(r"[a-z0-9]{2,20}|[\u4e00-\u9fff]{2,4}", low))
+    if tokens:
+        for item in cases[:250]:
+            sc = item.get("account_scope")
+            if sc not in VALID_SCOPES:
+                continue
+            sample = f"{item.get('title', '')} {' '.join(item.get('hashtags') or [])}".lower()
+            s_tokens = set(re.findall(r"[a-z0-9]{2,20}|[\u4e00-\u9fff]{2,4}", sample))
+            overlap = len(tokens & s_tokens)
+            if overlap >= 2:
+                if sc == "青城 AIGC":
+                    aigc_score += overlap
+                else:
+                    ai_score += overlap
+
+    if aigc_score > ai_score:
+        return "青城 AIGC"
+    return "青城 AI"
+
+
+def normalize_note_record(
+    record: Dict[str, Any],
+    account_scope: str,
+    existing: Optional[Dict[str, Any]] = None,
+    is_ad_sample: bool = False,
+    brand_name: str = "",
+) -> Tuple[str, Dict[str, Any]]:
+    nid = str(record.get("note_id") or "").strip()
+    if nid and not re.fullmatch(r"[0-9a-fA-F]{24}", nid):
+        nid = ""
+    url = str(record.get("url") or "").strip()
+    if not url and nid:
+        url = f"https://www.xiaohongshu.com/explore/{nid.lower()}"
+    if not url:
+        raise ValueError("缺少有效的笔记链接或笔记ID")
+
+    if nid:
+        key = f"xhs:{nid.lower()}"
+    else:
+        m = re.search(r"/(?:explore|discovery/item|red_video)/([0-9a-fA-F]{24})", url)
+        if m:
+            nid = m.group(1).lower()
+            key = f"xhs:{nid}"
+        else:
+            key = "url:" + hashlib.sha256(url.split("?")[0].encode("utf-8")).hexdigest()[:24]
+
+    old = dict(existing or {})
+    merged = dict(old)
+    ts = now_utc_iso()
+
+    title = " ".join(str(record.get("title") or "").split()).strip()[:200]
+    content = str(record.get("content") or "").strip()
+    author = " ".join(str(record.get("user.nickname") or record.get("author") or "").split()).strip()[:80]
+    author_uid = str(record.get("user.user_id") or record.get("author_uid") or "").strip()[:60]
+    author_url = str(record.get("user.url") or record.get("author_url") or "").strip()
+    author_red_id = str(record.get("user.red_id") or record.get("author_xhs_id") or "").strip()[:60]
+    author_bio = str(record.get("user.desc") or record.get("author_bio") or "").strip()[:500]
+    author_fans = parse_int_metric(record.get("user.fans_count") if "user.fans_count" in record else record.get("author_fans"))
+    author_inter = parse_int_metric(record.get("user.interaction_count") if "user.interaction_count" in record else record.get("author_likes_saves"))
+
+    cover = str(record.get("note_cover") or record.get("cover_url") or "").strip()
+    hashtags = normalize_hashtags(record.get("tag_list") if "tag_list" in record else record.get("hashtags"), content)
+
+    likes = parse_int_metric(record.get("liked_count") if "liked_count" in record else (record.get("metrics") or {}).get("likes"))
+    saves = parse_int_metric(record.get("collected_count") if "collected_count" in record else (record.get("metrics") or {}).get("saves"))
+    comments = parse_int_metric(record.get("comment_count") if "comment_count" in record else (record.get("metrics") or {}).get("comments"))
+    shares = parse_int_metric(record.get("share_count"))
+
+    old_m = old.get("metrics") if isinstance(old.get("metrics"), dict) else {}
+    metrics = {
+        "likes": likes if likes is not None else old_m.get("likes"),
+        "saves": saves if saves is not None else old_m.get("saves"),
+        "comments": comments if comments is not None else old_m.get("comments"),
+    }
+
+    create_ts = parse_int_metric(record.get("create_time"))
+    pub_iso = now_cn_iso(create_ts) if create_ts else str(record.get("published_at") or "").strip()
+    upd_ts = parse_int_metric(record.get("update_time"))
+    upd_iso = now_cn_iso(upd_ts) if upd_ts else str(record.get("note_updated_at") or "").strip()
+    cap_ts = parse_int_metric(record.get("collected_at"))
+    cap_iso = now_cn_iso(cap_ts) if cap_ts else ts
+
+    merged["id"] = key
+    if nid:
+        merged["note_id"] = nid.lower()
+    merged["url"] = url
+    if record.get("type"):
+        merged["note_type"] = str(record["type"])
+    if title:
+        merged["title"] = title
+    elif "title" not in merged:
+        merged["title"] = ""
+    if content:
+        merged["content"] = content
+    if cover and cover.startswith(("http://", "https://")):
+        merged["cover_url"] = cover
+    if hashtags or "hashtags" not in merged:
+        merged["hashtags"] = hashtags
+    if author:
+        merged["author"] = author
+    if author_uid:
+        merged["author_uid"] = author_uid
+    if author_url and author_url.startswith(("http://", "https://")):
+        merged["author_url"] = author_url
+    if author_red_id:
+        merged["author_xhs_id"] = author_red_id
+    if author_bio:
+        merged["author_bio"] = author_bio
+    if author_fans is not None:
+        merged["author_fans"] = author_fans
+        merged["fans_captured_at"] = cap_iso[:10]
+    if author_inter is not None:
+        merged["author_likes_saves"] = author_inter
+    merged["metrics"] = metrics
+    if shares is not None:
+        merged["share_count"] = shares
+    if pub_iso:
+        merged["published_at"] = pub_iso
+    if upd_iso:
+        merged["note_updated_at"] = upd_iso
+    if record.get("create_date"):
+        merged["create_date"] = str(record["create_date"]).strip()
+    if record.get("ip_location"):
+        merged["ip_location"] = str(record["ip_location"]).strip()[:40]
+    img_cnt = parse_int_metric(record.get("image_count"))
+    if img_cnt is not None:
+        merged["image_count"] = img_cnt
+    if record.get("image_urls"):
+        urls = [u.strip() for u in str(record["image_urls"]).splitlines() if u.strip().startswith(("http://", "https://"))]
+        if urls:
+            merged["image_urls"] = urls
+    if record.get("duration") is not None and record.get("duration") != "":
+        try:
+            dur = float(record["duration"])
+            if dur >= 0:
+                merged["duration_sec"] = round(dur, 2)
+                merged["duration_text"] = format_duration_text(dur)
+        except (TypeError, ValueError):
+            pass
+    v_url = str(record.get("video_play_url") or "").strip()
+    if v_url.startswith(("http://", "https://")):
+        merged["video_play_url"] = v_url
+    if record.get("video_transcript"):
+        merged["video_transcript"] = str(record["video_transcript"]).strip()
+    kws = record.get("search_keywords")
+    if isinstance(kws, list) and kws:
+        merged["search_keywords"] = [str(x).strip() for x in kws if str(x).strip()][:10]
+
+    merged["captured_at"] = cap_iso
+    merged["account_scope"] = account_scope
+    merged.pop("account_scopes", None)
+    merged.setdefault("starred", False)
+    merged.setdefault("is_starter", False)
+    if is_ad_sample:
+        merged["is_ad_sample"] = True
+    if brand_name:
+        merged["brand_name"] = str(brand_name).strip()[:60]
+    merged.setdefault("source", "个人收集")
+    merged.setdefault("created_at", ts)
+    merged["updated_at"] = ts
+    return key, merged
+
+
+def normalize_creator_record(
+    record: Dict[str, Any],
+    account_scope: str,
+    existing: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, Dict[str, Any]]:
+    uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()[:60]
+    red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()[:60]
+    name = " ".join(str(record.get("nickname") or record.get("name") or "").split()).strip()[:80]
+    if not name and (red_id or uid):
+        name = red_id or uid
+    if not name:
+        raise ValueError("缺少博主昵称或 ID")
+
+    old = dict(existing or {})
+    cid = str(old.get("id") or "").strip()
+    if not cid:
+        cid = f"creator:{uid}" if uid else f"creator:{uuid.uuid4().hex[:12]}"
+
+    profile_url = str(record.get("url") or record.get("profile_url") or "").strip()
+    if not profile_url and uid:
+        profile_url = f"https://www.xiaohongshu.com/user/profile/{uid}"
+    pgy_url = str(record.get("pgy_url") or "").strip()
+    if not pgy_url and uid:
+        pgy_url = f"https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/{uid}"
+    avatar = str(record.get("avatar") or record.get("cover_url") or "").strip()
+
+    cap_ts = parse_int_metric(record.get("collected_at"))
+    cap_iso = now_cn_iso(cap_ts) if cap_ts else now_cn_iso()
+
+    doc = dict(old)
+    doc.update(
+        {
+            "id": cid,
+            "name": name,
+            "account_scope": account_scope,
+            "group": str(old.get("group") or ("AIGC" if account_scope == "青城 AIGC" else "AI 工具 / AI 教程")),
+            "direction": str(old.get("direction") or ""),
+            "learn": str(old.get("learn") or ""),
+            "works": list(old.get("works") or []),
+            "starred": bool(old.get("starred", False)),
+            "source": str(old.get("source") or "个人收集"),
+            "captured_at": cap_iso,
+            "updated_at": now_utc_iso(),
+        }
+    )
+    doc.pop("account_scopes", None)
+    if profile_url.startswith(("http://", "https://")):
+        doc["profile_url"] = profile_url
+    if avatar.startswith(("http://", "https://")):
+        doc["cover_url"] = avatar
+    if pgy_url.startswith(("http://", "https://")):
+        doc["pgy_url"] = pgy_url
+    if uid:
+        doc["platform_uid"] = uid
+    if red_id:
+        doc["xhs_id"] = red_id
+
+    for src_k, dst_k, lim in (
+        ("ip_location", "ip_location", 40),
+        ("gender", "gender", 16),
+        ("desc", "bio", 500),
+        ("profession_tag", "profession_tag", 60),
+        ("location_tag", "location_tag", 60),
+        ("birthday_tag", "birthday_tag", 60),
+        ("college_tag", "college_tag", 80),
+    ):
+        val = str(record.get(src_k) or "").strip()
+        if val:
+            doc[dst_k] = val[:lim]
+    if doc.get("location_tag") and not doc.get("region"):
+        doc["region"] = doc["location_tag"]
+
+    for src_k, dst_k in (
+        ("follows_count", "following_count"),
+        ("fans_count", "fans_count"),
+        ("interaction_count", "likes_saves_count"),
+        ("note_count", "notes_count"),
+    ):
+        num = parse_int_metric(record.get(src_k))
+        if num is not None:
+            doc[dst_k] = num
+
+    kws = record.get("search_keywords")
+    if isinstance(kws, list) and kws:
+        doc["search_keywords"] = [str(x).strip() for x in kws if str(x).strip()][:10]
+
+    return cid, doc
+
+
+def strip_raw_blobs(record: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in record.items() if k not in ("raw_note", "raw_blogger", "video_subtitle_url")}
+
+
+def save_note_to_dir(
+    cfg: Dict[str, Any],
+    record: Dict[str, Any],
+    scope_choice: str = "auto",
+    is_ad_sample: bool = False,
+    brand_name: str = "",
+) -> Dict[str, Any]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    raw_dir = resolve_raw_dir(cfg, data_dir)
+    scope_norm = normalize_scope_choice(scope_choice)
+
+    with data_lock(data_dir):
+        ensure_tables(data_dir)
+        cases = read_json(data_dir / "cases.json", default=[])
+        creators = read_json(data_dir / "creators.json", default=[])
+        if not isinstance(cases, list):
+            cases = []
+        if not isinstance(creators, list):
+            creators = []
+
+        # Pre-compute key to find existing
+        nid = str(record.get("note_id") or "").strip().lower()
+        url = str(record.get("url") or "").strip()
+        probe_key = f"xhs:{nid}" if re.fullmatch(r"[0-9a-f]{24}", nid) else ""
+        if not probe_key and url:
+            m = re.search(r"/(?:explore|discovery/item|red_video)/([0-9a-fA-F]{24})", url)
+            probe_key = f"xhs:{m.group(1).lower()}" if m else "url:" + hashlib.sha256(url.split("?")[0].encode("utf-8")).hexdigest()[:24]
+
+        existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
+        existing = cases[existing_idx] if existing_idx is not None else None
+
+        if scope_norm in VALID_SCOPES:
+            resolved_scope = scope_norm
+        elif existing and existing.get("account_scope") in VALID_SCOPES:
+            resolved_scope = existing["account_scope"]
+        else:
+            text_blob = f"{record.get('title', '')} {record.get('content', '')} {' '.join(record.get('tag_list') or [])}"
+            resolved_scope = classify_scope_text(
+                text_blob, cases, creators, author_hint=str(record.get("user.nickname") or "")
+            )
+
+        key, entry = normalize_note_record(
+            record,
+            account_scope=resolved_scope,
+            existing=existing,
+            is_ad_sample=is_ad_sample,
+            brand_name=brand_name,
+        )
+        if existing_idx is not None:
+            cases[existing_idx] = entry
+            action = "updated"
+        else:
+            cases.append(entry)
+            action = "added"
+        atomic_json(data_dir / "cases.json", cases)
+
+        raw_path = ""
+        if cfg.get("save_raw", True):
+            safe_name = re.sub(r"[^0-9A-Za-z._-]", "_", key)
+            raw_target = raw_dir / "notes" / f"{safe_name}.json"
+            atomic_json(raw_target, strip_raw_blobs(record))
+            raw_path = str(raw_target)
+
+    return {
+        "id": key,
+        "action": action,
+        "account_scope": resolved_scope,
+        "data_dir": str(data_dir),
+        "raw_path": raw_path,
+    }
+
+
+def save_creator_to_dir(
+    cfg: Dict[str, Any],
+    record: Dict[str, Any],
+    scope_choice: str = "auto",
+) -> Dict[str, Any]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    raw_dir = resolve_raw_dir(cfg, data_dir)
+    scope_norm = normalize_scope_choice(scope_choice)
+
+    with data_lock(data_dir):
+        ensure_tables(data_dir)
+        cases = read_json(data_dir / "cases.json", default=[])
+        creators = read_json(data_dir / "creators.json", default=[])
+        if not isinstance(cases, list):
+            cases = []
+        if not isinstance(creators, list):
+            creators = []
+
+        uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()
+        red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()
+        profile_url = str(record.get("url") or record.get("profile_url") or "").strip()
+        norm_name = clean_key(record.get("nickname") or record.get("name") or "")
+
+        existing_idx = None
+        for idx, cur in enumerate(creators):
+            if (
+                (uid and (cur.get("platform_uid") == uid or cur.get("id") == f"creator:{uid}"))
+                or (red_id and cur.get("xhs_id") == red_id)
+                or (profile_url and cur.get("profile_url", "").split("?")[0] == profile_url.split("?")[0])
+                or (norm_name and clean_key(cur.get("name", "")) == norm_name)
+            ):
+                existing_idx = idx
+                break
+
+        existing = creators[existing_idx] if existing_idx is not None else None
+        if scope_norm in VALID_SCOPES:
+            resolved_scope = scope_norm
+        elif existing and existing.get("account_scope") in VALID_SCOPES:
+            resolved_scope = existing["account_scope"]
+        else:
+            text_blob = f"{record.get('nickname', '')} {record.get('desc', '')} {record.get('profession_tag', '')}"
+            resolved_scope = classify_scope_text(text_blob, cases, creators)
+
+        cid, entry = normalize_creator_record(record, account_scope=resolved_scope, existing=existing)
+        if existing_idx is not None:
+            creators[existing_idx] = entry
+            action = "updated"
+        else:
+            creators.append(entry)
+            action = "added"
+        atomic_json(data_dir / "creators.json", creators)
+
+        raw_path = ""
+        if cfg.get("save_raw", True):
+            safe_name = re.sub(r"[^0-9A-Za-z._-]", "_", cid)
+            raw_target = raw_dir / "creators" / f"{safe_name}.json"
+            atomic_json(raw_target, strip_raw_blobs(record))
+            raw_path = str(raw_target)
+
+    return {
+        "id": cid,
+        "action": action,
+        "account_scope": resolved_scope,
+        "data_dir": str(data_dir),
+        "raw_path": raw_path,
+    }
+
+
+def parse_kv_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
+    """Parse structured `字段名：值` text (copied from 社媒助手 or RedClipper) into record dicts."""
+    if kind == "note":
+        key_map = {
+            "笔记ID": "note_id", "笔记id": "note_id",
+            "笔记链接": "url", "笔记类型": "type", "笔记标题": "title",
+            "笔记内容": "content", "笔记话题": "tag_list",
+            "点赞量": "liked_count", "点赞数": "liked_count",
+            "收藏量": "collected_count", "收藏数": "collected_count",
+            "评论量": "comment_count", "评论数": "comment_count",
+            "分享量": "share_count", "分享数": "share_count",
+            "发布日期": "create_date", "发布时间": "published_at",
+            "更新时间": "note_updated_at", "IP地址": "ip_location", "IP属地": "ip_location",
+            "博主ID": "user.user_id", "博主id": "user.user_id",
+            "博主链接": "user.url", "博主昵称": "user.nickname", "博主名称": "user.nickname",
+            "小红书号": "user.red_id", "粉丝数": "user.fans_count",
+            "获赞与收藏": "user.interaction_count", "博主简介": "user.desc",
+            "图片数量": "image_count", "笔记封面链接": "note_cover",
+            "笔记图片链接": "image_urls", "笔记视频时长": "duration",
+            "笔记视频链接": "video_play_url", "来源关键词": "search_keywords",
+            "采集时间": "collected_at", "视频文稿": "video_transcript",
+        }
+        start_keys = {"笔记ID", "笔记id", "笔记链接"}
+    else:
+        key_map = {
+            "博主ID": "user_id", "博主id": "user_id",
+            "博主链接": "url", "主页链接": "url",
+            "博主蒲公英链接": "pgy_url", "蒲公英链接": "pgy_url",
+            "博主昵称": "nickname", "博主名称": "nickname", "昵称": "nickname",
+            "博主头像链接": "avatar", "头像链接": "avatar",
+            "小红书号": "red_id", "红薯号": "red_id",
+            "粉丝数": "fans_count", "粉丝": "fans_count",
+            "博主性别": "gender", "性别": "gender",
+            "博主简介": "desc", "简介": "desc",
+            "获赞与收藏": "interaction_count", "关注": "follows_count", "关注数": "follows_count",
+            "IP地址": "ip_location", "IP属地": "ip_location",
+            "职业标签": "profession_tag", "地区标签": "location_tag",
+            "生日标签": "birthday_tag", "学校标签": "college_tag",
+            "笔记数": "note_count", "作品数": "note_count",
+            "来源关键词": "search_keywords", "采集时间": "collected_at",
+        }
+        start_keys = {"博主ID", "博主id", "博主链接", "博主昵称", "博主名称"}
+
+    pat = re.compile(r"^\s*(" + "|".join(re.escape(k) for k in sorted(key_map.keys(), key=len, reverse=True)) + r")\s*[:：]\s*(.*)$")
+    blocks: List[Dict[str, Any]] = []
+    cur: Dict[str, Any] = {}
+    last_dst: Optional[str] = None
+    for line in str(text or "").splitlines():
+        m = pat.match(line)
+        if m:
+            raw_k, val = m.group(1), m.group(2).strip()
+            dst = key_map[raw_k]
+            if raw_k in start_keys and dst in cur:
+                blocks.append(cur)
+                cur = {}
+            cur[dst] = val
+            last_dst = dst
+        elif last_dst is not None and line.strip():
+            cur[last_dst] = (str(cur.get(last_dst, "")) + "\n" + line.strip()).strip()
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def parse_semver(raw: str) -> Tuple[int, int, int]:
+    m = re.fullmatch(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", str(raw or "").strip())
+    if not m:
+        raise ValueError(f"无效版本号: {raw}")
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def get_installed_version(install_dir: Path) -> str:
+    mf = install_dir / "manifest.json"
+    if not mf.is_file():
+        return HOST_VERSION
+    data = json.loads(mf.read_text(encoding="utf-8"))
+    return str(data.get("version") or HOST_VERSION)
+
+
+def check_github_release(github_repo: str, current_version: str) -> Optional[Dict[str, Any]]:
+    api_url = f"https://api.github.com/repos/{github_repo}/releases/latest"
+    req = urllib.request.Request(
+        api_url,
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "RedClipper-CLI"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise RuntimeError(f"请求 GitHub Releases 失败 (HTTP {e.code})") from e
+
+    tag = str(rel.get("tag_name") or "").strip()
+    if not tag:
+        return None
+    ver = ".".join(map(str, parse_semver(tag)))
+    if parse_semver(ver) <= parse_semver(current_version):
+        return None
+
+    expected_zip = f"RedClipper-v{ver}.zip"
+    expected_sha = f"{expected_zip}.sha256"
+    assets = rel.get("assets") or []
+    zip_asset = next((a for a in assets if a.get("name") == expected_zip), None)
+    if not zip_asset:
+        raise RuntimeError(f"新版本 v{ver} 缺少附件 {expected_zip}")
+    sha_asset = next((a for a in assets if a.get("name") == expected_sha), None)
+    return {
+        "version": ver,
+        "download_url": zip_asset["browser_download_url"],
+        "sha256_url": sha_asset["browser_download_url"] if sha_asset else "",
+        "release_url": rel.get("html_url", ""),
+    }
+
+
+def _validate_release_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    allowed_hosts = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    if parsed.scheme != "https" or not any(
+        parsed.hostname == h or (parsed.hostname or "").endswith("." + h) for h in allowed_hosts
+    ):
+        raise ValueError(f"拒绝下载非 GitHub 官方来源的安装包: {url}")
+
+
+def apply_zip_update(
+    install_dir: Path,
+    version: str,
+    zip_source: str,
+    sha256_source: str = "",
+) -> Dict[str, Any]:
+    parse_semver(version)
+    if not install_dir or not install_dir.is_dir() or not (install_dir / "manifest.json").is_file():
+        raise ValueError(f"无效的扩展安装目录: {install_dir}")
+
+    with tempfile.TemporaryDirectory(prefix="redclipper-upd-") as tmp:
+        tmp_path = Path(tmp)
+        zip_path = tmp_path / "update.zip"
+
+        if zip_source.startswith(("http://", "https://")):
+            _validate_release_url(zip_source)
+            req = urllib.request.Request(zip_source, headers={"User-Agent": "RedClipper-Updater"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                zip_path.write_bytes(resp.read())
+        else:
+            src_file = Path(zip_source).expanduser().resolve()
+            if not src_file.is_file():
+                raise FileNotFoundError(f"更新包不存在: {src_file}")
+            shutil.copyfile(src_file, zip_path)
+
+        if sha256_source:
+            if sha256_source.startswith(("http://", "https://")):
+                _validate_release_url(sha256_source)
+                req = urllib.request.Request(sha256_source, headers={"User-Agent": "RedClipper-Updater"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    sha_text = resp.read().decode("utf-8").strip()
+            else:
+                sha_text = Path(sha256_source).expanduser().read_text(encoding="utf-8").strip()
+            expected_hex = sha_text.split()[0].lower()
+            actual_hex = hashlib.sha256(zip_path.read_bytes()).hexdigest().lower()
+            if expected_hex != actual_hex:
+                raise RuntimeError("安装包 SHA-256 校验失败，已终止更新")
+
+        stage_dir = tmp_path / "staged"
+        stage_dir.mkdir()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for member in zf.infolist():
+                target = (stage_dir / member.filename).resolve()
+                if not str(target).startswith(str(stage_dir.resolve())):
+                    raise RuntimeError("更新包包含非法路径")
+            zf.extractall(stage_dir)
+
+        staged_manifest = stage_dir / "manifest.json"
+        if not staged_manifest.is_file():
+            raise RuntimeError("更新包内缺少 manifest.json")
+        mf_data = json.loads(staged_manifest.read_text(encoding="utf-8"))
+        if mf_data.get("version") != version:
+            raise RuntimeError(f"更新包版本号 ({mf_data.get('version')}) 与目标版本 ({version}) 不一致")
+
+        backup_dir = tmp_path / "backup"
+        shutil.copytree(install_dir, backup_dir)
+        try:
+            for item in list(install_dir.iterdir()):
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+            for item in stage_dir.iterdir():
+                dst = install_dir / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dst)
+                else:
+                    shutil.copy2(item, dst)
+            # Ensure host scripts stay executable
+            for exe in (install_dir / "host" / "redclipper.py", install_dir / "host" / "install.sh"):
+                if exe.is_file():
+                    exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except Exception:
+            for item in list(install_dir.iterdir()):
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+            for item in backup_dir.iterdir():
+                dst = install_dir / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dst)
+                else:
+                    shutil.copy2(item, dst)
+            raise
+
+    return {"version": version, "install_dir": str(install_dir)}
+
+
+def install_native_host(extension_dir: Optional[str] = None, data_dir: Optional[str] = None) -> Dict[str, Any]:
+    cfg = load_config()
+    ext_path = Path(extension_dir).expanduser().resolve() if extension_dir else Path(cfg.get("install_dir") or default_install_dir()).resolve()
+    if not ext_path.is_dir() or not (ext_path / "manifest.json").is_file():
+        raise ValueError(f"未找到有效扩展目录（缺少 manifest.json）: {ext_path}")
+
+    script_in_ext = ext_path / "host" / "redclipper.py"
+    target_script = script_in_ext if script_in_ext.is_file() else Path(__file__).resolve()
+
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    wrapper_path = CONFIG_DIR / "native-host.sh"
+    wrapper_path.write_text(
+        "#!/bin/sh\n"
+        f'exec env -u PYTHONPATH /usr/bin/python3 "{target_script}" native-host\n',
+        encoding="utf-8",
+    )
+    wrapper_path.chmod(0o755)
+
+    cli_dir = Path.home() / ".local" / "bin"
+    cli_dir.mkdir(parents=True, exist_ok=True)
+    cli_bin = cli_dir / "redclipper"
+    cli_bin.write_text(
+        "#!/bin/sh\n"
+        f'exec env -u PYTHONPATH /usr/bin/python3 "{target_script}" "$@"\n',
+        encoding="utf-8",
+    )
+    cli_bin.chmod(0o755)
+
+    host_manifest = {
+        "name": NATIVE_HOST_NAME,
+        "description": "RedClipper Local Benchmark Bridge & Updater",
+        "path": str(wrapper_path),
+        "type": "stdio",
+        "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
+    }
+
+    app_support = Path.home() / "Library" / "Application Support"
+    browser_bases = [
+        app_support / "Google" / "Chrome",
+        app_support / "Chromium",
+        app_support / "Microsoft Edge",
+        app_support / "Arc" / "User Data",
+        app_support / "BraveSoftware" / "Brave-Browser",
+        app_support / "Vivaldi",
+    ]
+    installed_manifests: List[str] = []
+    for base in browser_bases:
+        if base.exists() or base == app_support / "Google" / "Chrome":
+            nm_dir = base / "NativeMessagingHosts"
+            nm_dir.mkdir(parents=True, exist_ok=True)
+            mf_path = nm_dir / f"{NATIVE_HOST_NAME}.json"
+            atomic_json(mf_path, host_manifest)
+            installed_manifests.append(str(mf_path))
+
+    patch: Dict[str, Any] = {"install_dir": str(ext_path)}
+    if data_dir:
+        patch["data_dir"] = data_dir
+    saved_cfg = save_config(patch)
+
+    return {
+        "extension_id": EXTENSION_ID,
+        "install_dir": str(ext_path),
+        "cli_path": str(cli_bin),
+        "wrapper_path": str(wrapper_path),
+        "manifests": installed_manifests,
+        "config": saved_cfg,
+    }
+
+
+def read_native_message() -> Optional[Dict[str, Any]]:
+    raw_len = sys.stdin.buffer.read(4)
+    if not raw_len:
+        return None
+    if len(raw_len) < 4:
+        raise EOFError("Truncated native message header")
+    length = struct.unpack("<I", raw_len)[0]
+    if length <= 0 or length > MAX_NATIVE_MESSAGE_BYTES:
+        raise ValueError(f"Invalid native message size: {length}")
+    payload = sys.stdin.buffer.read(length)
+    if len(payload) < length:
+        raise EOFError("Truncated native message body")
+    return json.loads(payload.decode("utf-8"))
+
+
+def write_native_message(obj: Dict[str, Any]) -> None:
+    encoded = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    sys.stdout.buffer.write(struct.pack("<I", len(encoded)))
+    sys.stdout.buffer.write(encoded)
+    sys.stdout.buffer.flush()
+
+
+def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
+    action = str(req.get("action") or "")
+    payload = req.get("payload") if isinstance(req.get("payload"), dict) else {}
+    cfg = load_config()
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+
+    if action == "ping":
+        cases = read_json(data_dir / "cases.json", default=[])
+        creators = read_json(data_dir / "creators.json", default=[])
+        return {
+            "ok": True,
+            "data": {
+                "host_version": HOST_VERSION,
+                "extension_id": EXTENSION_ID,
+                "config": cfg,
+                "mode": detect_data_mode(data_dir),
+                "notes_count": len(cases) if isinstance(cases, list) else 0,
+                "creators_count": len(creators) if isinstance(creators, list) else 0,
+            },
+        }
+    if action == "get_config":
+        return {"ok": True, "data": cfg}
+    if action == "set_config":
+        patch = payload.get("patch") if isinstance(payload.get("patch"), dict) else {}
+        return {"ok": True, "data": save_config(patch)}
+    if action == "save_note":
+        record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        res = save_note_to_dir(
+            cfg,
+            record,
+            scope_choice=str(payload.get("account_scope") or cfg.get("default_scope") or "auto"),
+            is_ad_sample=bool(payload.get("is_ad_sample", False)),
+            brand_name=str(payload.get("brand_name") or ""),
+        )
+        return {"ok": True, "data": res}
+    if action == "save_creator":
+        record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
+        res = save_creator_to_dir(
+            cfg,
+            record,
+            scope_choice=str(payload.get("account_scope") or cfg.get("default_scope") or "auto"),
+        )
+        return {"ok": True, "data": res}
+    if action == "apply_update":
+        inst = Path(str(cfg.get("install_dir") or default_install_dir())).expanduser().resolve()
+        res = apply_zip_update(
+            install_dir=inst,
+            version=str(payload.get("version") or ""),
+            zip_source=str(payload.get("download_url") or ""),
+            sha256_source=str(payload.get("sha256_url") or ""),
+        )
+        return {"ok": True, "data": res}
+    return {"ok": False, "error": f"未知操作: {action}"}
+
+
+def run_native_host() -> None:
+    while True:
+        try:
+            msg = read_native_message()
+            if msg is None:
+                break
+            resp = handle_native_request(msg)
+            write_native_message(resp)
+        except EOFError:
+            break
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                write_native_message({"ok": False, "error": str(exc)})
+
+
+def print_result(data: Any, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, indent=2))
+        return
+    if isinstance(data, dict):
+        for k, v in data.items():
+            print(f"{k}: {json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v}")
+    elif isinstance(data, list):
+        for item in data:
+            print(json.dumps(item, ensure_ascii=False))
+    else:
+        print(data)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="redclipper", description="RedClipper CLI 与本机对标库管理")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("native-host", help="运行 Chrome Native Messaging 宿主")
+
+    p_status = sub.add_parser("status", help="查看当前配置、安装路径与库数量")
+    p_status.add_argument("--json", action="store_true")
+
+    p_cfg = sub.add_parser("config", help="读取或修改本地保存路径与偏好")
+    cfg_sub = p_cfg.add_subparsers(dest="cfg_cmd", required=True)
+    p_cfg_get = cfg_sub.add_parser("get")
+    p_cfg_get.add_argument("--json", action="store_true")
+    p_cfg_set = cfg_sub.add_parser("set")
+    p_cfg_set.add_argument("--data-dir")
+    p_cfg_set.add_argument("--raw-dir")
+    p_cfg_set.add_argument("--save-raw", choices=("true", "false"))
+    p_cfg_set.add_argument("--default-scope", choices=("auto", "ai", "aigc", "青城 AI", "青城 AIGC"))
+    p_cfg_set.add_argument("--install-dir")
+    p_cfg_set.add_argument("--github-repo")
+    p_cfg_set.add_argument("--json", action="store_true")
+
+    p_list = sub.add_parser("list", help="列出或检索已采集笔记/博主")
+    p_list.add_argument("--type", choices=("notes", "creators"), default="notes")
+    p_list.add_argument("--query", default="")
+    p_list.add_argument("--limit", type=int, default=20)
+    p_list.add_argument("--json", action="store_true")
+
+    p_imp = sub.add_parser("import", help="通过 JSON 或文本导入笔记/博主")
+    p_imp.add_argument("--type", choices=("note", "creator"), required=True)
+    p_imp.add_argument("--file")
+    p_imp.add_argument("--stdin", action="store_true")
+    p_imp.add_argument("--scope", default="auto")
+    p_imp.add_argument("--ad", action="store_true")
+    p_imp.add_argument("--brand", default="")
+    p_imp.add_argument("--json", action="store_true")
+
+    p_exp = sub.add_parser("export", help="导出本地采集数据")
+    p_exp.add_argument("--type", choices=("notes", "creators"), default="notes")
+    p_exp.add_argument("--format", choices=("json", "csv"), default="json")
+    p_exp.add_argument("--out")
+
+    p_chk = sub.add_parser("check-update", help="检查 GitHub 最新版本")
+    p_chk.add_argument("--json", action="store_true")
+
+    p_upd = sub.add_parser("update", help="从 GitHub Releases 检查并升级本地扩展")
+    p_upd.add_argument("--check", action="store_true")
+    p_upd.add_argument("--zip", help="从本地 ZIP 包直接升级")
+    p_upd.add_argument("--sha256", default="")
+    p_upd.add_argument("--version", default="")
+    p_upd.add_argument("--json", action="store_true")
+
+    p_inst = sub.add_parser("install-host", help="注册 Chrome Native Messaging 与 redclipper CLI")
+    p_inst.add_argument("--extension-dir")
+    p_inst.add_argument("--data-dir")
+    p_inst.add_argument("--json", action="store_true")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "native-host":
+        run_native_host()
+        return 0
+
+    try:
+        cfg = load_config()
+        data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+
+        if args.cmd == "status":
+            cases = read_json(data_dir / "cases.json", default=[])
+            creators = read_json(data_dir / "creators.json", default=[])
+            inst_dir = Path(cfg["install_dir"]).expanduser().resolve() if cfg.get("install_dir") else None
+            ext_ver = get_installed_version(inst_dir) if inst_dir else HOST_VERSION
+            res = {
+                "host_version": HOST_VERSION,
+                "extension_version": ext_ver,
+                "extension_id": EXTENSION_ID,
+                "config_path": str(CONFIG_PATH),
+                "data_dir": str(data_dir),
+                "mode": detect_data_mode(data_dir),
+                "raw_dir": str(resolve_raw_dir(cfg, data_dir)),
+                "install_dir": str(inst_dir) if inst_dir else "",
+                "notes_count": len(cases) if isinstance(cases, list) else 0,
+                "creators_count": len(creators) if isinstance(creators, list) else 0,
+            }
+            print_result(res, args.json)
+            return 0
+
+        if args.cmd == "config":
+            if args.cfg_cmd == "get":
+                print_result(cfg, args.json)
+                return 0
+            patch: Dict[str, Any] = {}
+            if args.data_dir is not None:
+                patch["data_dir"] = args.data_dir
+            if args.raw_dir is not None:
+                patch["raw_dir"] = args.raw_dir
+            if args.save_raw is not None:
+                patch["save_raw"] = args.save_raw == "true"
+            if args.default_scope is not None:
+                patch["default_scope"] = args.default_scope
+            if args.install_dir is not None:
+                patch["install_dir"] = args.install_dir
+            if args.github_repo is not None:
+                patch["github_repo"] = args.github_repo
+            updated = save_config(patch)
+            print_result(updated, args.json)
+            return 0
+
+        if args.cmd == "list":
+            fname = "cases.json" if args.type == "notes" else "creators.json"
+            rows = read_json(data_dir / fname, default=[])
+            if not isinstance(rows, list):
+                rows = []
+            q = args.query.strip().lower()
+            if q:
+                rows = [r for r in rows if q in json.dumps(r, ensure_ascii=False).lower()]
+            rows = sorted(
+                rows,
+                key=lambda r: str(r.get("captured_at") or r.get("updated_at") or ""),
+                reverse=True,
+            )[: max(1, args.limit)]
+            print_result(rows, args.json)
+            return 0
+
+        if args.cmd == "import":
+            raw_text = sys.stdin.read() if args.stdin or not args.file else Path(args.file).expanduser().read_text(encoding="utf-8")
+            raw_text = raw_text.strip()
+            if not raw_text:
+                raise ValueError("输入内容为空")
+            records: List[Dict[str, Any]]
+            if raw_text.startswith(("{", "[")):
+                loaded = json.loads(raw_text)
+                records = loaded if isinstance(loaded, list) else [loaded]
+            else:
+                records = parse_kv_blocks(raw_text, args.type)
+            if not records:
+                raise ValueError("未解析到有效记录")
+            results = []
+            for rec in records:
+                if args.type == "note":
+                    results.append(
+                        save_note_to_dir(
+                            cfg, rec, scope_choice=args.scope, is_ad_sample=args.ad, brand_name=args.brand
+                        )
+                    )
+                else:
+                    results.append(save_creator_to_dir(cfg, rec, scope_choice=args.scope))
+            print_result({"count": len(results), "items": results}, args.json)
+            return 0
+
+        if args.cmd == "export":
+            fname = "cases.json" if args.type == "notes" else "creators.json"
+            rows = read_json(data_dir / fname, default=[])
+            if not isinstance(rows, list):
+                rows = []
+            if args.format == "json":
+                output = json.dumps(rows, ensure_ascii=False, indent=2)
+            else:
+                buf = io.StringIO()
+                keys: List[str] = []
+                for row in rows:
+                    if isinstance(row, dict):
+                        for k in row.keys():
+                            if k not in keys:
+                                keys.append(k)
+                writer = csv.DictWriter(buf, fieldnames=keys)
+                writer.writeheader()
+                for row in rows:
+                    if isinstance(row, dict):
+                        writer.writerow({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v for k, v in row.items()})
+                output = buf.getvalue()
+            if args.out:
+                out_path = Path(args.out).expanduser().resolve()
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(output, encoding="utf-8")
+                print(str(out_path))
+            else:
+                print(output)
+            return 0
+
+        if args.cmd == "check-update":
+            inst_dir = Path(cfg["install_dir"]).expanduser().resolve()
+            cur_ver = get_installed_version(inst_dir)
+            rel = check_github_release(cfg.get("github_repo") or DEFAULT_GITHUB_REPO, cur_ver)
+            print_result({"current_version": cur_ver, "update": rel}, args.json)
+            return 0
+
+        if args.cmd == "update":
+            inst_dir = Path(cfg["install_dir"]).expanduser().resolve()
+            cur_ver = get_installed_version(inst_dir)
+            if args.zip:
+                target_ver = args.version
+                if not target_ver:
+                    with zipfile.ZipFile(Path(args.zip).expanduser().resolve(), "r") as zf:
+                        target_ver = str(json.loads(zf.read("manifest.json").decode("utf-8"))["version"])
+                res = apply_zip_update(inst_dir, target_ver, args.zip, args.sha256)
+                print_result({"updated": True, **res}, args.json)
+                return 0
+            rel = check_github_release(cfg.get("github_repo") or DEFAULT_GITHUB_REPO, cur_ver)
+            if not rel:
+                print_result({"updated": False, "current_version": cur_ver, "message": "已是最新版"}, args.json)
+                return 0
+            if args.check:
+                print_result({"updated": False, "current_version": cur_ver, "available": rel}, args.json)
+                return 0
+            res = apply_zip_update(inst_dir, rel["version"], rel["download_url"], rel.get("sha256_url", ""))
+            print_result({"updated": True, **res}, args.json)
+            return 0
+
+        if args.cmd == "install-host":
+            res = install_native_host(extension_dir=args.extension_dir, data_dir=args.data_dir)
+            print_result(res, args.json)
+            return 0
+
+    except Exception as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

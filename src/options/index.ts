@@ -1,0 +1,256 @@
+import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, NOTE_COLUMNS } from "../shared/fields"
+import type { ApplyUpdateResult, BridgeResponse } from "../shared/messages"
+import { loadPreferences, savePreferences } from "../shared/prefs"
+import type {
+  AccountScopeChoice,
+  BridgeConfig,
+  ColumnDef,
+  ContentTopicMode,
+  CopyFormat,
+  DurationFormatMode,
+  ExtensionPreferences,
+  NativeBridgeStatus,
+  NumberFormatMode,
+  UpdateInfo
+} from "../shared/types"
+
+const el = <T extends HTMLElement>(sel: string): T => {
+  const node = document.querySelector<T>(sel)
+  if (!node) throw new Error(`Missing element: ${sel}`)
+  return node
+}
+
+let currentPrefs: ExtensionPreferences
+let pendingUpdate: UpdateInfo | null = null
+let bridgeConnected = false
+
+function setStatus(selector: string, msg: string, tone: "ok" | "err" | "" = ""): void {
+  const target = el(selector)
+  target.textContent = msg
+  target.className = `inline-status${tone ? ` ${tone}` : ""}`
+}
+
+function renderFieldsGrid<T>(
+  containerSel: string,
+  columns: ColumnDef<T>[],
+  selected: string[]
+): void {
+  const container = el(containerSel)
+  const selectedSet = new Set(selected)
+  container.innerHTML = columns
+    .map(
+      (col) => `
+      <label class="field-chk" title="${(col.tooltip || col.category).replace(/"/g, "&quot;")}">
+        <input type="checkbox" value="${col.key}" ${selectedSet.has(col.key) ? "checked" : ""} />
+        <span>${col.name}</span>
+      </label>
+    `
+    )
+    .join("")
+}
+
+function readCheckedKeys(containerSel: string): string[] {
+  return Array.from(document.querySelectorAll<HTMLInputElement>(`${containerSel} input:checked`)).map(
+    (input) => input.value
+  )
+}
+
+async function refreshBridge(): Promise<void> {
+  setStatus("#bridge-status", "正在检测本机桥接…")
+  const res = (await chrome.runtime.sendMessage({
+    type: "BRIDGE_STATUS"
+  })) as BridgeResponse<NativeBridgeStatus>
+
+  const badge = el("#bridge-badge")
+  const guide = el("#install-guide")
+  const installLine = el("#install-dir-line")
+
+  if (res?.ok && res.data.connected && res.data.config) {
+    bridgeConnected = true
+    guide.hidden = true
+    const cfg = res.data.config
+    const modeName = res.data.mode === "workbench" ? "已对接自媒体工作台" : "本地文件夹模式"
+    badge.textContent = `${modeName} · 笔记 ${res.data.notesCount ?? 0} / 博主 ${res.data.creatorsCount ?? 0}`
+    el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
+    el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
+    el<HTMLInputElement>("#save-raw").checked = cfg.save_raw !== false
+    el<HTMLSelectElement>("#default-scope").value = cfg.default_scope || currentPrefs.defaultScope
+    if (cfg.install_dir) {
+      installLine.textContent = `安装目录：${cfg.install_dir}（GitHub: ${cfg.github_repo || "readercyl/RedClipper"}）`
+    }
+    setStatus("#bridge-status", "本机桥接正常", "ok")
+  } else {
+    bridgeConnected = false
+    badge.textContent = "未连接本机桥接"
+    guide.hidden = false
+    const errMsg = res && !res.ok ? res.error : res?.data?.error || "未安装本机桥接"
+    setStatus("#bridge-status", errMsg, "err")
+  }
+}
+
+function applyCopyPrefsToForm(prefs: ExtensionPreferences): void {
+  el<HTMLSelectElement>("#default-scope").value = prefs.defaultScope
+  el<HTMLInputElement>("#auto-fetch-blogger").checked = prefs.autoFetchBloggerForNote
+  el<HTMLSelectElement>("#copy-format").value = prefs.copy.format
+  el<HTMLSelectElement>("#topic-mode").value = prefs.copy.contentTopicMode
+  el<HTMLSelectElement>("#number-mode").value = prefs.copy.numberMode
+  el<HTMLSelectElement>("#duration-mode").value = prefs.copy.durationMode
+  el<HTMLInputElement>("#skip-header").checked = prefs.copy.skipHeader
+  el<HTMLInputElement>("#json-raw").checked = prefs.copy.jsonUseRawValue
+  renderFieldsGrid("#note-fields-grid", NOTE_COLUMNS, prefs.copy.noteFields)
+  renderFieldsGrid("#blogger-fields-grid", BLOGGER_COLUMNS, prefs.copy.bloggerFields)
+  el("#note-count").textContent = String(NOTE_COLUMNS.length)
+  el("#blogger-count").textContent = String(BLOGGER_COLUMNS.length)
+}
+
+async function init(): Promise<void> {
+  const version = chrome.runtime.getManifest().version
+  el("#rail-version").textContent = version
+  el("#current-version").textContent = version
+
+  currentPrefs = await loadPreferences()
+  applyCopyPrefsToForm(currentPrefs)
+  await refreshBridge()
+
+  el("#copy-install-cmd").addEventListener("click", async () => {
+    const cmd = el("#install-cmd").textContent || ""
+    await navigator.clipboard.writeText(cmd)
+    setStatus("#bridge-status", "安装命令已复制", "ok")
+  })
+
+  el("#recheck-bridge").addEventListener("click", () => {
+    void refreshBridge()
+  })
+
+  el("#save-bridge-config").addEventListener("click", async () => {
+    const defaultScope = el<HTMLSelectElement>("#default-scope").value as AccountScopeChoice
+    const autoFetch = el<HTMLInputElement>("#auto-fetch-blogger").checked
+    currentPrefs = await savePreferences({
+      ...currentPrefs,
+      defaultScope,
+      autoFetchBloggerForNote: autoFetch
+    })
+
+    if (!bridgeConnected) {
+      setStatus("#bridge-status", "已保存扩展偏好；连接本机桥接后可保存本地目录", "ok")
+      return
+    }
+    const patch: Partial<BridgeConfig> = {
+      data_dir: el<HTMLInputElement>("#data-dir").value.trim(),
+      raw_dir: el<HTMLInputElement>("#raw-dir").value.trim(),
+      save_raw: el<HTMLInputElement>("#save-raw").checked,
+      default_scope: defaultScope
+    }
+    setStatus("#bridge-status", "正在保存配置…")
+    const res = (await chrome.runtime.sendMessage({
+      type: "BRIDGE_SET_CONFIG",
+      patch
+    })) as BridgeResponse<BridgeConfig>
+    if (!res?.ok) {
+      setStatus("#bridge-status", res?.error || "保存失败", "err")
+      return
+    }
+    await refreshBridge()
+    setStatus("#bridge-status", "本地目录与配置已更新", "ok")
+  })
+
+  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.ftab
+      document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn)
+      })
+      el("#note-fields-grid").hidden = target !== "note"
+      el("#blogger-fields-grid").hidden = target !== "blogger"
+    })
+  })
+
+  el("#reset-fields").addEventListener("click", () => {
+    currentPrefs = {
+      ...currentPrefs,
+      copy: {
+        ...DEFAULT_COPY_PREFS,
+        noteFields: [...DEFAULT_COPY_PREFS.noteFields],
+        bloggerFields: [...DEFAULT_COPY_PREFS.bloggerFields]
+      }
+    }
+    applyCopyPrefsToForm(currentPrefs)
+    setStatus("#copy-status", "已恢复默认全字段（点击保存生效）")
+  })
+
+  el("#save-copy-prefs").addEventListener("click", async () => {
+    const noteFields = readCheckedKeys("#note-fields-grid")
+    const bloggerFields = readCheckedKeys("#blogger-fields-grid")
+    if (!noteFields.length || !bloggerFields.length) {
+      setStatus("#copy-status", "笔记与博主均需至少勾选 1 个字段", "err")
+      return
+    }
+    currentPrefs = await savePreferences({
+      ...currentPrefs,
+      copy: {
+        format: el<HTMLSelectElement>("#copy-format").value as CopyFormat,
+        contentTopicMode: el<HTMLSelectElement>("#topic-mode").value as ContentTopicMode,
+        tagListMode: currentPrefs.copy.tagListMode,
+        numberMode: el<HTMLSelectElement>("#number-mode").value as NumberFormatMode,
+        durationMode: el<HTMLSelectElement>("#duration-mode").value as DurationFormatMode,
+        skipHeader: el<HTMLInputElement>("#skip-header").checked,
+        jsonUseRawValue: el<HTMLInputElement>("#json-raw").checked,
+        noteFields,
+        bloggerFields
+      }
+    })
+    setStatus("#copy-status", "复制偏好已保存", "ok")
+  })
+
+  const checkBtn = el<HTMLButtonElement>("#check-update")
+  const applyBtn = el<HTMLButtonElement>("#apply-update")
+  const dlLink = el<HTMLAnchorElement>("#download-update")
+
+  checkBtn.addEventListener("click", async () => {
+    setStatus("#update-status", "正在检查 GitHub Releases…")
+    applyBtn.hidden = true
+    dlLink.hidden = true
+    const res = (await chrome.runtime.sendMessage({
+      type: "CHECK_UPDATE",
+      currentVersion: version
+    })) as BridgeResponse<UpdateInfo | null>
+    if (!res?.ok) {
+      setStatus("#update-status", res?.error || "检查更新失败", "err")
+      return
+    }
+    if (!res.data) {
+      pendingUpdate = null
+      setStatus("#update-status", "当前已是最新版本", "ok")
+      return
+    }
+    pendingUpdate = res.data
+    dlLink.href = res.data.downloadUrl
+    dlLink.textContent = `手动下载 v${res.data.version}`
+    dlLink.hidden = false
+    if (bridgeConnected) {
+      applyBtn.textContent = `一键升级到 v${res.data.version}`
+      applyBtn.hidden = false
+    }
+    setStatus("#update-status", `发现新版本 v${res.data.version}`, "ok")
+  })
+
+  applyBtn.addEventListener("click", async () => {
+    if (!pendingUpdate) return
+    applyBtn.disabled = true
+    checkBtn.disabled = true
+    setStatus("#update-status", `正在下载并校验 v${pendingUpdate.version}…`)
+    const res = (await chrome.runtime.sendMessage({
+      type: "APPLY_UPDATE",
+      update: pendingUpdate
+    })) as BridgeResponse<ApplyUpdateResult>
+    if (!res?.ok) {
+      applyBtn.disabled = false
+      checkBtn.disabled = false
+      setStatus("#update-status", res?.error || "自动升级失败，可尝试手动下载 ZIP", "err")
+      return
+    }
+    setStatus("#update-status", `已升级到 v${res.data.version}，正在重载扩展…`, "ok")
+  })
+}
+
+void init()

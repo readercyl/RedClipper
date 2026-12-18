@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "RedClipper · 小红书对标采集",
+  "version": "0.1.0",
+  "description": "在小红书页面一键采集完整笔记与博主字段至本地对标库，支持复制全部字段、CLI 调控与 GitHub 在线更新。",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "alarms",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://www.xiaohongshu.com/*",
+    "https://www.rednote.com/*",
+    "https://api.github.com/*",
+    "https://github.com/*"
+  ],
+  "action": {
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png"
+    },
+    "default_title": "RedClipper · 小红书对标采集",
+    "default_popup": "popup/index.html"
+  },
+  "background": {
+    "service_worker": "background/index.js"
+  },
+  "options_ui": {
+    "open_in_tab": true,
+    "page": "options/index.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.xiaohongshu.com/*",
+        "https://www.rednote.com/*"
+      ],
+      "js": [
+        "injected/main-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.xiaohongshu.com/*",
+        "https://www.rednote.com/*"
+      ],
+      "js": [
+        "content/index.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnju4LlGQ5ecLwTQQSaua3M83U1Gdi0Kh23LLKL2Ei5dpWDJD2jl69OqkFzGA/HcnU/CTK8IaaT/iFAK/G2HOybVgbQRfwYPT0Tjpephy7bGSYrwzxJZ1b86A3RFYYe+bOLoYRU+oOh/1PFKzqQO7jPglG6Ur/VtR7IDgO/xPift3My6UVa6xWxqpeIe/3pAislk2qH/TJ/f1tIoMeiBRhQUgSBoxmZ80MkTWhzHQKMa7dWmOvJk49GvYEyPydTT3xAQHZItY5XdtnpI+gYLG7TVmAx7P6AR604xXJus7fu6NzBNcCPZpICFjlhunemGQdHTvoj8TXM/AJdk9LaG6gQIDAQAB"
+}

@@ -1,0 +1,24 @@
+{
+  "name": "redclipper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "package": "node scripts/package.mjs",
+    "test:unit": "vitest run --exclude tests/package-output.test.ts",
+    "test:cli": "env -u PYTHONPATH /usr/bin/python3 -m unittest discover -s tests/python -p 'test_*.py' -v",
+    "test": "npm run typecheck && npm run build && npm run test:unit && npm run test:cli",
+    "test:package": "npm run package && vitest run tests/package-output.test.ts"
+  },
+  "devDependencies": {
+    "@types/chrome": "latest",
+    "@types/jsdom": "^28.0.3",
+    "@types/node": "^26.0.1",
+    "esbuild": "latest",
+    "jsdom": "latest",
+    "typescript": "latest",
+    "vitest": "latest"
+  }
+}

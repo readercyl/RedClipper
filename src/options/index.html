@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RedClipper 设置</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <aside class="rail">
+        <div class="brand-mark">R</div>
+        <div>
+          <p class="eyebrow">RedClipper</p>
+          <h1>小红书对标采集</h1>
+          <p class="tagline">把刷到的笔记与博主完整字段，一键收进本地对标库。</p>
+        </div>
+        <div class="rail-meta">
+          <span>Chrome 扩展</span>
+          <span>v<b id="rail-version">0.1.0</b></span>
+        </div>
+      </aside>
+
+      <main>
+        <header class="intro">
+          <p class="eyebrow">Preferences</p>
+          <h2>设置与在线升级</h2>
+          <p>配置本地对标库保存目录、复制字段格式，并直接从 GitHub Releases 检查与升级扩展。</p>
+        </header>
+
+        <section class="card" aria-labelledby="bridge-title">
+          <div class="section-heading">
+            <div><span class="number">01</span><h3 id="bridge-title">本地对标库与桥接</h3></div>
+            <span id="bridge-badge" class="quiet">检测中…</span>
+          </div>
+
+          <div id="install-guide" class="guide-box" hidden>
+            <p class="guide-title">尚未检测到本机桥接程序，首次使用请在终端执行下面一行安装命令：</p>
+            <div class="cmd-row">
+              <code id="install-cmd">bash "&lt;解压后的插件文件夹&gt;/host/install.sh"</code>
+              <button id="copy-install-cmd" class="button" type="button">复制命令</button>
+            </div>
+          </div>
+
+          <div class="fields">
+            <label>
+              <span>本地保存目录（data_dir）</span>
+              <input id="data-dir" type="text" placeholder="例如 ~/Documents/RedClipperData" />
+            </label>
+
+            <div class="two-col">
+              <label>
+                <span>默认归属账号</span>
+                <select id="default-scope">
+                  <option value="auto">自动判断（推荐）</option>
+                  <option value="青城 AI">青城 AI</option>
+                  <option value="青城 AIGC">青城 AIGC</option>
+                </select>
+              </label>
+
+              <label>
+                <span>原始全字段归档目录（留空则自动放在目标目录旁）</span>
+                <input id="raw-dir" type="text" placeholder="可选，留空自动" />
+              </label>
+            </div>
+
+            <label class="toggle-line">
+              <input id="save-raw" type="checkbox" checked />
+              <span>同时保留每条采集的完整原始字段 JSON</span>
+            </label>
+
+            <label class="toggle-line">
+              <input id="auto-fetch-blogger" type="checkbox" checked />
+              <span>采集笔记时自动补拉博主粉丝数、小红书号与简介（用于粉赞比）</span>
+            </label>
+          </div>
+
+          <div class="button-row">
+            <button id="save-bridge-config" class="button primary" type="button">保存配置</button>
+            <button id="recheck-bridge" class="button" type="button">重新检测连接</button>
+            <span id="bridge-status" class="inline-status" role="status"></span>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="copy-title">
+          <div class="section-heading">
+            <div><span class="number">02</span><h3 id="copy-title">复制格式与字段</h3></div>
+            <button id="reset-fields" class="text-button" type="button">恢复全字段默认</button>
+          </div>
+
+          <div class="two-col">
+            <label>
+              <span>默认复制格式</span>
+              <select id="copy-format">
+                <option value="default">键值对文本（字段名：值）</option>
+                <option value="json">JSON 对象</option>
+                <option value="csv">CSV 表格</option>
+                <option value="tsv">TSV（直贴 Excel / 飞书表）</option>
+              </select>
+            </label>
+            <label>
+              <span>正文话题格式</span>
+              <select id="topic-mode">
+                <option value="keep">保留原文</option>
+                <option value="normalizeTopics">移除 [话题] 标识</option>
+                <option value="removeTopics">移除末尾话题文本</option>
+              </select>
+            </label>
+            <label>
+              <span>数值格式</span>
+              <select id="number-mode">
+                <option value="raw">原始整数（推荐）</option>
+                <option value="wan">万（纯数值）</option>
+                <option value="wanSuffix">万（带 w 后缀）</option>
+              </select>
+            </label>
+            <label>
+              <span>视频时长格式</span>
+              <select id="duration-mode">
+                <option value="human">自然时长（1分23秒）</option>
+                <option value="seconds">原始秒数</option>
+                <option value="clock">计时格式（00:01:23）</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="sub-toggles">
+            <label class="toggle-line"><input id="skip-header" type="checkbox" /><span>CSV/TSV 复制时跳过表头</span></label>
+            <label class="toggle-line"><input id="json-raw" type="checkbox" /><span>JSON 复制时使用原始数字与秒数</span></label>
+          </div>
+
+          <div class="field-tabs">
+            <button type="button" class="tab-btn active" data-ftab="note">笔记信息字段（<b id="note-count">29</b>）</button>
+            <button type="button" class="tab-btn" data-ftab="blogger">博主信息字段（<b id="blogger-count">19</b>）</button>
+          </div>
+          <div id="note-fields-grid" class="fields-grid"></div>
+          <div id="blogger-fields-grid" class="fields-grid" hidden></div>
+
+          <div class="button-row">
+            <button id="save-copy-prefs" class="button primary" type="button">保存复制偏好</button>
+            <span id="copy-status" class="inline-status" role="status"></span>
+          </div>
+        </section>
+
+        <section class="card update-card" aria-labelledby="update-title">
+          <div class="section-heading">
+            <div><span class="number">03</span><h3 id="update-title">版本与在线升级</h3></div>
+            <span class="version-pill">v<b id="current-version">0.1.0</b></span>
+          </div>
+          <p class="update-copy" id="install-dir-line">安装目录：连接本机桥接后可自动校验并一键覆写升级（GitHub: readercyl/RedClipper）。</p>
+          <div class="button-row">
+            <button id="check-update" class="button primary" type="button">检查更新</button>
+            <button id="apply-update" class="button upgrade" type="button" hidden>一键升级</button>
+            <a id="download-update" class="button download" href="#" target="_blank" rel="noreferrer" hidden>手动下载 ZIP</a>
+            <span id="update-status" class="inline-status" role="status"></span>
+          </div>
+        </section>
+
+        <footer>采集数据仅保存在你指定的本机目录；扩展升级源为 GitHub Releases（readercyl/RedClipper）。</footer>
+      </main>
+    </div>
+    <script src="index.js"></script>
+  </body>
+</html>
