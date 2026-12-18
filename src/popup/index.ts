@@ -18,8 +18,29 @@ const el = <T extends HTMLElement>(sel: string): T => {
 
 let activeTabId: number | undefined
 let selectedScope: AccountScopeChoice = "auto"
+let availableScopes: string[] = ["青城 AI", "青城 AIGC"]
 let scopeManual = false
 let hasExistingScope = false
+
+function escHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+}
+
+function renderScopeSegment(scopes: string[]): void {
+  availableScopes = scopes.length ? scopes : ["青城 AI", "青城 AIGC"]
+  const seg = el("#scope-seg")
+  seg.innerHTML = [
+    `<button type="button" data-scope="auto">自动</button>`,
+    ...availableScopes.map((sc) => `<button type="button" data-scope="${escHtml(sc)}">${escHtml(sc)}</button>`)
+  ].join("")
+  seg.querySelectorAll<HTMLButtonElement>("button").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.scope === selectedScope)
+    btn.addEventListener("click", () => {
+      scopeManual = true
+      setSelectedScope((btn.dataset.scope || "auto") as AccountScopeChoice)
+    })
+  })
+}
 
 function setSelectedScope(scope: AccountScopeChoice): void {
   selectedScope = scope
@@ -91,13 +112,8 @@ async function init(): Promise<void> {
   })
 
   const prefs = await loadPreferences()
+  renderScopeSegment(availableScopes)
   setSelectedScope(prefs.defaultScope)
-  document.querySelectorAll<HTMLButtonElement>("#scope-seg button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      scopeManual = true
-      setSelectedScope(btn.dataset.scope as AccountScopeChoice)
-    })
-  })
 
   const adChk = el<HTMLInputElement>("#is-ad-sample")
   const brandInput = el<HTMLInputElement>("#brand-name")
@@ -127,6 +143,9 @@ async function init(): Promise<void> {
     pill.className = "pill ok"
     const dirPath = bridgeRes.data.config?.data_dir || ""
     footDir.innerHTML = `${iconFolder(12)} <span>保存目录：${dirPath.replace(/</g, "&lt;")}</span>`
+    if (Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
+      renderScopeSegment(bridgeRes.data.availableScopes)
+    }
     const cfgScope = bridgeRes.data.config?.default_scope
     if (cfgScope && !scopeManual && !hasExistingScope) {
       setSelectedScope(cfgScope)
@@ -201,7 +220,7 @@ async function init(): Promise<void> {
         setSaveState(lookupRes.data.exists, lookupRes.data.accountScope)
         if (lookupRes.data.exists) {
           const scope = lookupRes.data.accountScope
-          if (!scopeManual && (scope === "青城 AI" || scope === "青城 AIGC")) {
+          if (!scopeManual && scope && availableScopes.includes(scope)) {
             hasExistingScope = true
             setSelectedScope(scope)
           }
@@ -226,9 +245,10 @@ async function init(): Promise<void> {
     copyBtn.disabled = true
     setStatus("正在提取并写入本地对标库…")
     try {
+      const sendScope = !scopeManual && hasExistingScope ? "auto" : selectedScope
       const res = (await chrome.tabs.sendMessage(activeTabId, {
         type: "COLLECT_AND_SAVE",
-        accountScope: selectedScope,
+        accountScope: sendScope,
         isAdSample: adChk.checked,
         brandName: brandInput.value.trim()
       })) as BridgeResponse<SaveClipResult>

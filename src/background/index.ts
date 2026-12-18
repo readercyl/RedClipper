@@ -4,9 +4,8 @@ import type {
   BridgeResponse,
   SaveClipResult
 } from "../shared/messages"
-import { loadPreferences, savePreferences } from "../shared/prefs"
+import { applyBridgeConfigToPreferences, loadPreferences, savePreferences } from "../shared/prefs"
 import type {
-  AccountScopeChoice,
   BridgeConfig,
   LookupItemResult,
   NativeBridgeStatus,
@@ -21,11 +20,12 @@ const STORAGE_RECENT_KEY = "redclipper_recent_clips"
 const STORAGE_UPDATE_KEY = "redclipper_latest_update"
 const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
 
-async function syncScopePreferenceFromBridge(scope?: AccountScopeChoice): Promise<void> {
-  if (scope !== "auto" && scope !== "青城 AI" && scope !== "青城 AIGC") return
+async function syncPreferencesFromBridge(cfg?: BridgeConfig): Promise<void> {
+  if (!cfg) return
   const prefs = await loadPreferences()
-  if (prefs.defaultScope !== scope) {
-    await savePreferences({ ...prefs, defaultScope: scope })
+  const next = applyBridgeConfigToPreferences(prefs, cfg)
+  if (JSON.stringify(prefs) !== JSON.stringify(next)) {
+    await savePreferences(next)
   }
 }
 
@@ -64,6 +64,8 @@ async function getBridgeStatus(): Promise<NativeBridgeStatus> {
     disk_version?: string
     extension_id: string
     config: BridgeConfig
+    available_scopes?: string[]
+    browser_install_dir?: string
     mode: "workbench" | "folder"
     notes_count: number
     creators_count: number
@@ -76,7 +78,7 @@ async function getBridgeStatus(): Promise<NativeBridgeStatus> {
       installHint: res.installHint
     }
   }
-  await syncScopePreferenceFromBridge(res.data.config?.default_scope)
+  await syncPreferencesFromBridge(res.data.config)
   if (Array.isArray(res.data.recent)) {
     await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: res.data.recent })
   }
@@ -86,6 +88,8 @@ async function getBridgeStatus(): Promise<NativeBridgeStatus> {
     diskVersion: res.data.disk_version || res.data.host_version,
     extensionId: res.data.extension_id,
     config: res.data.config,
+    availableScopes: Array.isArray(res.data.available_scopes) ? res.data.available_scopes : undefined,
+    browserInstallDir: res.data.browser_install_dir || undefined,
     mode: res.data.mode,
     notesCount: res.data.notes_count,
     creatorsCount: res.data.creators_count,
@@ -150,7 +154,7 @@ chrome.runtime.onMessage.addListener(
           case "BRIDGE_GET_CONFIG": {
             const res = await sendNative<BridgeConfig>("get_config")
             if (res.ok) {
-              await syncScopePreferenceFromBridge(res.data.default_scope)
+              await syncPreferencesFromBridge(res.data)
             }
             sendResponse(res)
             return
@@ -158,7 +162,7 @@ chrome.runtime.onMessage.addListener(
           case "BRIDGE_SET_CONFIG": {
             const res = await sendNative<BridgeConfig>("set_config", { patch: message.patch })
             if (res.ok) {
-              await syncScopePreferenceFromBridge(res.data.default_scope)
+              await syncPreferencesFromBridge(res.data)
             }
             sendResponse(res)
             return

@@ -30,7 +30,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-HOST_VERSION = "0.1.1"
+HOST_VERSION = "0.1.2"
 NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
 DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
@@ -98,6 +98,128 @@ def default_install_dir() -> str:
     return ""
 
 
+def default_preferences() -> Dict[str, Any]:
+    return {
+        "autoFetchBloggerForNote": True,
+        "copy": {
+            "format": "default",
+            "skipHeader": False,
+            "jsonUseRawValue": False,
+            "contentTopicMode": "keep",
+            "tagListMode": "plain",
+            "numberMode": "raw",
+            "durationMode": "human",
+        },
+    }
+
+
+def _merge_preferences(base: Any, patch: Any) -> Dict[str, Any]:
+    cur = default_preferences()
+    for src in (base, patch):
+        if not isinstance(src, dict):
+            continue
+        if "autoFetchBloggerForNote" in src and src["autoFetchBloggerForNote"] is not None:
+            cur["autoFetchBloggerForNote"] = bool(src["autoFetchBloggerForNote"])
+        raw_copy = src.get("copy")
+        if isinstance(raw_copy, dict):
+            fmt = raw_copy.get("format")
+            if fmt in ("default", "json", "csv", "tsv"):
+                cur["copy"]["format"] = fmt
+            for bool_k in ("skipHeader", "jsonUseRawValue"):
+                if bool_k in raw_copy and raw_copy[bool_k] is not None:
+                    cur["copy"][bool_k] = bool(raw_copy[bool_k])
+            if raw_copy.get("contentTopicMode") in ("keep", "normalizeTopics", "removeTopics"):
+                cur["copy"]["contentTopicMode"] = raw_copy["contentTopicMode"]
+            if raw_copy.get("tagListMode") in ("plain", "withHash", "text"):
+                cur["copy"]["tagListMode"] = raw_copy["tagListMode"]
+            if raw_copy.get("numberMode") in ("raw", "wan", "wanSuffix"):
+                cur["copy"]["numberMode"] = raw_copy["numberMode"]
+            if raw_copy.get("durationMode") in ("human", "seconds", "clock"):
+                cur["copy"]["durationMode"] = raw_copy["durationMode"]
+            for arr_k in ("noteFields", "bloggerFields"):
+                vals = raw_copy.get(arr_k)
+                if isinstance(vals, list) and vals:
+                    cur["copy"][arr_k] = [str(x) for x in vals if str(x).strip()]
+    return cur
+
+
+def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    cfg_file = data_dir / "config.json"
+    found: List[str] = []
+    if cfg_file.is_file():
+        try:
+            wb = json.loads(cfg_file.read_text(encoding="utf-8"))
+            accounts = wb.get("accounts") if isinstance(wb, dict) else None
+            if isinstance(accounts, list):
+                for item in accounts:
+                    name = ""
+                    if isinstance(item, str):
+                        name = item.strip()
+                    elif isinstance(item, dict):
+                        name = str(item.get("name") or item.get("scope") or item.get("label") or "").strip()
+                    if name and name not in found:
+                        found.append(name)
+        except Exception:
+            pass
+    if cfg and isinstance(cfg.get("available_scopes"), list):
+        for s in cfg["available_scopes"]:
+            v = str(s or "").strip()
+            if v and v not in found:
+                found.append(v)
+    return found or list(VALID_SCOPES)
+
+
+def detect_browser_extension_dirs() -> List[Dict[str, str]]:
+    if os.environ.get("REDCLIPPER_SKIP_BROWSER_SCAN") == "1":
+        return []
+    app_support = Path.home() / "Library" / "Application Support"
+    if not app_support.is_dir():
+        return []
+    browser_bases = [
+        app_support / "Google" / "Chrome",
+        app_support / "Chromium",
+        app_support / "Microsoft Edge",
+        app_support / "Arc" / "User Data",
+        app_support / "BraveSoftware" / "Brave-Browser",
+        app_support / "Vivaldi",
+    ]
+    seen_paths = set()
+    results: List[Dict[str, str]] = []
+    for base in browser_bases:
+        if not base.is_dir():
+            continue
+        for pref_name in ("Secure Preferences", "Preferences"):
+            for pref_file in base.glob(f"*/{pref_name}"):
+                try:
+                    raw = pref_file.read_text(encoding="utf-8", errors="ignore")
+                    if EXTENSION_ID not in raw:
+                        continue
+                    data = json.loads(raw)
+                    info = data.get("extensions", {}).get("settings", {}).get(EXTENSION_ID)
+                    if not isinstance(info, dict):
+                        continue
+                    ext_path_raw = str(info.get("path") or "").strip()
+                    if not ext_path_raw:
+                        continue
+                    ext_path = Path(ext_path_raw).expanduser().resolve()
+                    if str(ext_path) in seen_paths or not (ext_path / "manifest.json").is_file():
+                        continue
+                    seen_paths.add(str(ext_path))
+                    ver = get_installed_version(ext_path)
+                    results.append(
+                        {
+                            "browser": base.name,
+                            "profile": pref_file.parent.name,
+                            "path": str(ext_path),
+                            "version": ver,
+                        }
+                    )
+                except Exception:
+                    continue
+    results.sort(key=lambda x: (0 if "UnpackedExtensions" in x["path"] else 1, x["path"]))
+    return results
+
+
 def default_config() -> Dict[str, Any]:
     return {
         "data_dir": str((Path.home() / "RedClipperData").resolve()),
@@ -106,6 +228,7 @@ def default_config() -> Dict[str, Any]:
         "default_scope": "auto",
         "install_dir": default_install_dir(),
         "github_repo": DEFAULT_GITHUB_REPO,
+        "preferences": default_preferences(),
     }
 
 
@@ -116,8 +239,12 @@ def load_config() -> Dict[str, Any]:
             loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 for k, v in loaded.items():
-                    if k in cfg and v is not None:
+                    if k == "preferences":
+                        cfg["preferences"] = _merge_preferences(cfg["preferences"], v)
+                    elif k in cfg and v is not None:
                         cfg[k] = v
+                    elif k == "available_scopes" and isinstance(v, list):
+                        cfg["available_scopes"] = [str(x).strip() for x in v if str(x).strip()]
         except Exception:
             pass
     if not cfg.get("install_dir"):
@@ -135,8 +262,13 @@ def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
             cfg[key] = val
     if "save_raw" in patch and patch["save_raw"] is not None:
         cfg["save_raw"] = bool(patch["save_raw"])
+    if "available_scopes" in patch and isinstance(patch["available_scopes"], list):
+        cfg["available_scopes"] = [str(x).strip() for x in patch["available_scopes"] if str(x).strip()]
+    if "preferences" in patch and isinstance(patch["preferences"], dict):
+        cfg["preferences"] = _merge_preferences(cfg.get("preferences"), patch["preferences"])
     if "default_scope" in patch and patch["default_scope"] is not None:
-        sc = normalize_scope_choice(str(patch["default_scope"]))
+        scopes = detect_available_scopes(Path(cfg["data_dir"]).expanduser().resolve(), cfg)
+        sc = normalize_scope_choice(str(patch["default_scope"]), scopes)
         cfg["default_scope"] = sc
     if not cfg["data_dir"]:
         raise ValueError("data_dir 不能为空")
@@ -144,7 +276,7 @@ def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
-def normalize_scope_choice(raw: str) -> str:
+def normalize_scope_choice(raw: str, available_scopes: Optional[List[str]] = None) -> str:
     s = str(raw or "").strip()
     if s.lower() in ("", "auto", "自动"):
         return "auto"
@@ -152,7 +284,11 @@ def normalize_scope_choice(raw: str) -> str:
         return "青城 AI"
     if s.lower() in ("aigc", "青城 aigc", "青城aigc"):
         return "青城 AIGC"
-    raise ValueError("归属账号只支持 auto / 青城 AI / 青城 AIGC")
+    scopes = available_scopes or list(VALID_SCOPES)
+    for cand in scopes:
+        if s.lower() == cand.lower():
+            return cand
+    raise ValueError(f"归属账号只支持 auto / {' / '.join(scopes)}")
 
 
 def detect_data_mode(data_dir: Path) -> str:
@@ -399,73 +535,91 @@ def list_recent_items(cfg: Dict[str, Any], limit: int = 8) -> List[Dict[str, Any
     )
 
 
-def lookup_item(cfg: Dict[str, Any], kind: str, item_id: str = "", url: str = "") -> Dict[str, Any]:
-    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
-    norm_kind = "creator" if kind == "creator" else "note"
+def _match_item_index(rows: List[Dict[str, Any]], kind: str, item_id: str = "", url: str = "") -> Tuple[Optional[int], str]:
     clean_id = str(item_id or "").strip()
     clean_url = str(url or "").strip()
-
-    if norm_kind == "note":
-        cases = read_json(data_dir / "cases.json", default=[])
-        cases_list = cases if isinstance(cases, list) else []
+    if kind == "note":
         nid, _, probe_key = _note_probe_key(clean_id, clean_url)
         url_base = clean_url.split("?")[0]
-        found = next(
-            (
-                row
-                for row in cases_list
-                if isinstance(row, dict)
-                and (
-                    (probe_key and row.get("id") == probe_key)
-                    or (nid and str(row.get("note_id") or "").lower() == nid)
-                    or (url_base and str(row.get("url") or "").split("?")[0] == url_base)
-                )
-            ),
-            None,
-        )
-        if not found:
-            return {"exists": False, "id": probe_key or clean_id}
-        return {
-            "exists": True,
-            "id": str(found.get("id") or probe_key or clean_id),
-            "accountScope": str(found.get("account_scope") or ""),
-            "starred": bool(found.get("starred", False)),
-            "isAdSample": bool(found.get("is_ad_sample", False)),
-            "brandName": str(found.get("brand_name") or ""),
-            "updatedAt": _record_ts_str(found, is_creator=False),
-        }
+        for idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            if (
+                (probe_key and row.get("id") == probe_key)
+                or (nid and str(row.get("note_id") or "").lower() == nid)
+                or (url_base and str(row.get("url") or "").split("?")[0] == url_base)
+            ):
+                return idx, probe_key or clean_id
+        return None, probe_key or clean_id
 
-    creators = read_json(data_dir / "creators.json", default=[])
-    creators_list = creators if isinstance(creators, list) else []
     uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
     if not uid and clean_url:
         m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
         if m:
             uid = m.group(1)
     url_base = clean_url.split("?")[0]
-    found = next(
-        (
-            row
-            for row in creators_list
-            if isinstance(row, dict)
-            and (
-                (clean_id and row.get("id") == clean_id)
-                or (uid and (row.get("platform_uid") == uid or row.get("id") == f"creator:{uid}"))
-                or (url_base and str(row.get("profile_url") or "").split("?")[0] == url_base)
-            )
-        ),
-        None,
-    )
     probe_cid = f"creator:{uid}" if uid else clean_id
-    if not found:
-        return {"exists": False, "id": probe_cid}
-    return {
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        if (
+            (clean_id and row.get("id") == clean_id)
+            or (uid and (row.get("platform_uid") == uid or row.get("id") == f"creator:{uid}"))
+            or (url_base and str(row.get("profile_url") or "").split("?")[0] == url_base)
+        ):
+            return idx, probe_cid
+    return None, probe_cid
+
+
+def lookup_item(cfg: Dict[str, Any], kind: str, item_id: str = "", url: str = "") -> Dict[str, Any]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    norm_kind = "creator" if kind == "creator" else "note"
+    fname = "creators.json" if norm_kind == "creator" else "cases.json"
+    rows = read_json(data_dir / fname, default=[])
+    rows_list = rows if isinstance(rows, list) else []
+    idx, probe_key = _match_item_index(rows_list, norm_kind, item_id, url)
+    if idx is None:
+        return {"exists": False, "id": probe_key}
+    found = rows_list[idx]
+    out: Dict[str, Any] = {
         "exists": True,
-        "id": str(found.get("id") or probe_cid),
+        "id": str(found.get("id") or probe_key),
         "accountScope": str(found.get("account_scope") or ""),
         "starred": bool(found.get("starred", False)),
-        "updatedAt": _record_ts_str(found, is_creator=True),
+        "updatedAt": _record_ts_str(found, is_creator=(norm_kind == "creator")),
     }
+    if norm_kind == "note":
+        out["isAdSample"] = bool(found.get("is_ad_sample", False))
+        out["brandName"] = str(found.get("brand_name") or "")
+    return out
+
+
+def get_item(cfg: Dict[str, Any], kind: str, item_id: str, url: str = "") -> Dict[str, Any]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    norm_kind = "creator" if kind == "creator" else "note"
+    fname = "creators.json" if norm_kind == "creator" else "cases.json"
+    rows = read_json(data_dir / fname, default=[])
+    rows_list = rows if isinstance(rows, list) else []
+    idx, probe_key = _match_item_index(rows_list, norm_kind, item_id, url)
+    if idx is None:
+        raise ValueError(f"未找到记录: {probe_key}")
+    return rows_list[idx]
+
+
+def delete_item(cfg: Dict[str, Any], kind: str, item_id: str, url: str = "") -> Dict[str, Any]:
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    norm_kind = "creator" if kind == "creator" else "note"
+    fname = "creators.json" if norm_kind == "creator" else "cases.json"
+    with data_lock(data_dir):
+        ensure_tables(data_dir)
+        rows = read_json(data_dir / fname, default=[])
+        rows_list = rows if isinstance(rows, list) else []
+        idx, probe_key = _match_item_index(rows_list, norm_kind, item_id, url)
+        if idx is None:
+            return {"deleted": False, "kind": norm_kind, "id": probe_key}
+        removed = rows_list.pop(idx)
+        atomic_json(data_dir / fname, rows_list)
+        return {"deleted": True, "kind": norm_kind, "id": str(removed.get("id") or probe_key)}
 
 
 def normalize_note_record(
@@ -705,7 +859,8 @@ def save_note_to_dir(
 ) -> Dict[str, Any]:
     data_dir = Path(cfg["data_dir"]).expanduser().resolve()
     raw_dir = resolve_raw_dir(cfg, data_dir)
-    scope_norm = normalize_scope_choice(scope_choice)
+    avail_scopes = detect_available_scopes(data_dir, cfg)
+    scope_norm = normalize_scope_choice(scope_choice, avail_scopes)
 
     with data_lock(data_dir):
         ensure_tables(data_dir)
@@ -722,9 +877,9 @@ def save_note_to_dir(
         existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
         existing = cases[existing_idx] if existing_idx is not None else None
 
-        if scope_norm in VALID_SCOPES:
+        if scope_norm in avail_scopes or scope_norm in VALID_SCOPES:
             resolved_scope = scope_norm
-        elif existing and existing.get("account_scope") in VALID_SCOPES:
+        elif existing and (existing.get("account_scope") in avail_scopes or existing.get("account_scope") in VALID_SCOPES):
             resolved_scope = existing["account_scope"]
         else:
             text_blob = f"{record.get('title', '')} {record.get('content', '')} {' '.join(record.get('tag_list') or [])}"
@@ -770,7 +925,8 @@ def save_creator_to_dir(
 ) -> Dict[str, Any]:
     data_dir = Path(cfg["data_dir"]).expanduser().resolve()
     raw_dir = resolve_raw_dir(cfg, data_dir)
-    scope_norm = normalize_scope_choice(scope_choice)
+    avail_scopes = detect_available_scopes(data_dir, cfg)
+    scope_norm = normalize_scope_choice(scope_choice, avail_scopes)
 
     with data_lock(data_dir):
         ensure_tables(data_dir)
@@ -798,9 +954,9 @@ def save_creator_to_dir(
                 break
 
         existing = creators[existing_idx] if existing_idx is not None else None
-        if scope_norm in VALID_SCOPES:
+        if scope_norm in avail_scopes or scope_norm in VALID_SCOPES:
             resolved_scope = scope_norm
-        elif existing and existing.get("account_scope") in VALID_SCOPES:
+        elif existing and (existing.get("account_scope") in avail_scopes or existing.get("account_scope") in VALID_SCOPES):
             resolved_scope = existing["account_scope"]
         else:
             text_blob = f"{record.get('nickname', '')} {record.get('desc', '')} {record.get('profession_tag', '')}"
@@ -1148,6 +1304,8 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
         creators_list = creators if isinstance(creators, list) else []
         inst_dir = Path(cfg["install_dir"]).expanduser().resolve() if cfg.get("install_dir") else None
         disk_ver = get_installed_version(inst_dir) if inst_dir else HOST_VERSION
+        browser_dirs = detect_browser_extension_dirs()
+        browser_dir = browser_dirs[0]["path"] if browser_dirs else ""
         return {
             "ok": True,
             "data": {
@@ -1155,6 +1313,8 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
                 "disk_version": disk_ver,
                 "extension_id": EXTENSION_ID,
                 "config": cfg,
+                "available_scopes": detect_available_scopes(data_dir, cfg),
+                "browser_install_dir": browser_dir,
                 "mode": detect_data_mode(data_dir),
                 "notes_count": len(cases_list),
                 "creators_count": len(creators_list),
@@ -1173,6 +1333,23 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
             item_id=str(payload.get("id") or ""),
             url=str(payload.get("url") or ""),
         )
+        return {"ok": True, "data": res}
+    if action == "get_item":
+        res = get_item(
+            cfg,
+            kind=str(payload.get("kind") or "note"),
+            item_id=str(payload.get("id") or ""),
+            url=str(payload.get("url") or ""),
+        )
+        return {"ok": True, "data": res}
+    if action == "delete_item":
+        res = delete_item(
+            cfg,
+            kind=str(payload.get("kind") or "note"),
+            item_id=str(payload.get("id") or ""),
+            url=str(payload.get("url") or ""),
+        )
+        res["recent"] = list_recent_items(cfg, limit=8)
         return {"ok": True, "data": res}
     if action == "list_recent":
         limit_val = parse_int_metric(payload.get("limit")) or 8
@@ -1265,9 +1442,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_cfg_set.add_argument("--data-dir")
     p_cfg_set.add_argument("--raw-dir")
     p_cfg_set.add_argument("--save-raw", choices=("true", "false"))
-    p_cfg_set.add_argument("--default-scope", choices=("auto", "ai", "aigc", "青城 AI", "青城 AIGC"))
+    p_cfg_set.add_argument("--default-scope")
     p_cfg_set.add_argument("--install-dir")
+    p_cfg_set.add_argument("--sync-browser-dir", action="store_true")
     p_cfg_set.add_argument("--github-repo")
+    p_cfg_set.add_argument("--copy-format", choices=("default", "json", "csv", "tsv"))
+    p_cfg_set.add_argument("--auto-fetch-blogger", choices=("true", "false"))
+    p_cfg_set.add_argument("--number-mode", choices=("raw", "wan", "wanSuffix"))
+    p_cfg_set.add_argument("--duration-mode", choices=("human", "seconds", "clock"))
+    p_cfg_set.add_argument("--topic-mode", choices=("keep", "normalizeTopics", "removeTopics"))
     p_cfg_set.add_argument("--json", action="store_true")
 
     p_list = sub.add_parser("list", help="列出或检索已采集笔记/博主")
@@ -1275,6 +1458,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_list.add_argument("--query", default="")
     p_list.add_argument("--limit", type=int, default=20)
     p_list.add_argument("--json", action="store_true")
+
+    p_get = sub.add_parser("get", help="查看单条笔记/博主完整字段")
+    p_get.add_argument("--type", choices=("note", "creator"), required=True)
+    p_get.add_argument("--id", default="")
+    p_get.add_argument("--url", default="")
+    p_get.add_argument("--json", action="store_true")
+
+    p_del = sub.add_parser("delete", help="从本地对标库删除一条笔记/博主")
+    p_del.add_argument("--type", choices=("note", "creator"), required=True)
+    p_del.add_argument("--id", default="")
+    p_del.add_argument("--url", default="")
+    p_del.add_argument("--json", action="store_true")
 
     p_imp = sub.add_parser("import", help="通过 JSON 或文本导入笔记/博主")
     p_imp.add_argument("--type", choices=("note", "creator"), required=True)
@@ -1319,6 +1514,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             creators = read_json(data_dir / "creators.json", default=[])
             inst_dir = Path(cfg["install_dir"]).expanduser().resolve() if cfg.get("install_dir") else None
             ext_ver = get_installed_version(inst_dir) if inst_dir else HOST_VERSION
+            browser_dirs = detect_browser_extension_dirs()
             res = {
                 "host_version": HOST_VERSION,
                 "extension_version": ext_ver,
@@ -1326,8 +1522,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "config_path": str(CONFIG_PATH),
                 "data_dir": str(data_dir),
                 "mode": detect_data_mode(data_dir),
+                "available_scopes": detect_available_scopes(data_dir, cfg),
                 "raw_dir": str(resolve_raw_dir(cfg, data_dir)),
                 "install_dir": str(inst_dir) if inst_dir else "",
+                "browser_extension_dirs": browser_dirs,
                 "notes_count": len(cases) if isinstance(cases, list) else 0,
                 "creators_count": len(creators) if isinstance(creators, list) else 0,
             }
@@ -1347,12 +1545,43 @@ def main(argv: Optional[List[str]] = None) -> int:
                 patch["save_raw"] = args.save_raw == "true"
             if args.default_scope is not None:
                 patch["default_scope"] = args.default_scope
+            if args.sync_browser_dir:
+                bdirs = detect_browser_extension_dirs()
+                if not bdirs:
+                    raise ValueError("未在本机 Chromium 浏览器中检测到已加载的 RedClipper 扩展目录")
+                patch["install_dir"] = bdirs[0]["path"]
             if args.install_dir is not None:
                 patch["install_dir"] = args.install_dir
             if args.github_repo is not None:
                 patch["github_repo"] = args.github_repo
+            pref_patch: Dict[str, Any] = {}
+            copy_patch: Dict[str, Any] = {}
+            if args.auto_fetch_blogger is not None:
+                pref_patch["autoFetchBloggerForNote"] = args.auto_fetch_blogger == "true"
+            if args.copy_format is not None:
+                copy_patch["format"] = args.copy_format
+            if args.number_mode is not None:
+                copy_patch["numberMode"] = args.number_mode
+            if args.duration_mode is not None:
+                copy_patch["durationMode"] = args.duration_mode
+            if args.topic_mode is not None:
+                copy_patch["contentTopicMode"] = args.topic_mode
+            if copy_patch:
+                pref_patch["copy"] = copy_patch
+            if pref_patch:
+                patch["preferences"] = pref_patch
             updated = save_config(patch)
             print_result(updated, args.json)
+            return 0
+
+        if args.cmd == "get":
+            res = get_item(cfg, args.type, args.id, args.url)
+            print_result(res, args.json)
+            return 0
+
+        if args.cmd == "delete":
+            res = delete_item(cfg, args.type, args.id, args.url)
+            print_result(res, args.json)
             return 0
 
         if args.cmd == "list":

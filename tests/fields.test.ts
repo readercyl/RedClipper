@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest"
 import {
   BLOGGER_COLUMNS,
   DEFAULT_COPY_PREFS,
+  DEFAULT_PREFS,
   NOTE_COLUMNS,
   formatContentTopics,
   formatDurationValue,
   formatNumberValue,
   formatRecordForCopy
 } from "../src/shared/fields"
+import { applyBridgeConfigToPreferences } from "../src/shared/prefs"
 import type { XhsBloggerRecord, XhsNoteRecord } from "../src/shared/types"
 
 describe("fields & formatters", () => {
@@ -116,5 +118,23 @@ describe("fields & formatters", () => {
       笔记视频时长: 65,
       点赞量: 100
     })
+  })
+
+  it("merges CLI bridge preferences and custom default scope cleanly", () => {
+    const synced = applyBridgeConfigToPreferences(DEFAULT_PREFS, {
+      default_scope: "青城实测",
+      preferences: {
+        autoFetchBloggerForNote: false,
+        copy: {
+          format: "json",
+          numberMode: "wan"
+        }
+      }
+    })
+    expect(synced.defaultScope).toBe("青城实测")
+    expect(synced.autoFetchBloggerForNote).toBe(false)
+    expect(synced.copy.format).toBe("json")
+    expect(synced.copy.numberMode).toBe("wan")
+    expect(synced.copy.noteFields).toEqual(DEFAULT_COPY_PREFS.noteFields)
   })
 })

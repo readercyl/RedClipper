@@ -16,8 +16,8 @@ export function mergePreferences(raw: unknown): ExtensionPreferences {
   }
   const obj = raw as Record<string, unknown>
   const rawCopy = (obj.copy || {}) as Partial<CopyPreferences>
-  const defaultScope =
-    obj.defaultScope === "青城 AI" || obj.defaultScope === "青城 AIGC" ? obj.defaultScope : "auto"
+  const rawScope = typeof obj.defaultScope === "string" ? obj.defaultScope.trim() : ""
+  const defaultScope = rawScope || "auto"
 
   return {
     defaultScope,
@@ -62,4 +62,33 @@ export async function savePreferences(prefs: ExtensionPreferences): Promise<Exte
   const merged = mergePreferences(prefs)
   await chrome.storage.local.set({ [STORAGE_PREFS_KEY]: merged })
   return merged
+}
+
+export function applyBridgeConfigToPreferences(
+  prefs: ExtensionPreferences,
+  cfg?: { default_scope?: string; preferences?: { autoFetchBloggerForNote?: boolean; copy?: Partial<CopyPreferences> } }
+): ExtensionPreferences {
+  if (!cfg) return prefs
+  const bridgeCopy = cfg.preferences?.copy
+  return mergePreferences({
+    ...prefs,
+    ...(typeof cfg.default_scope === "string" && cfg.default_scope.trim()
+      ? { defaultScope: cfg.default_scope.trim() }
+      : {}),
+    ...(typeof cfg.preferences?.autoFetchBloggerForNote === "boolean"
+      ? { autoFetchBloggerForNote: cfg.preferences.autoFetchBloggerForNote }
+      : {}),
+    copy: {
+      ...prefs.copy,
+      ...(bridgeCopy || {}),
+      noteFields:
+        Array.isArray(bridgeCopy?.noteFields) && bridgeCopy.noteFields.length
+          ? bridgeCopy.noteFields
+          : prefs.copy.noteFields,
+      bloggerFields:
+        Array.isArray(bridgeCopy?.bloggerFields) && bridgeCopy.bloggerFields.length
+          ? bridgeCopy.bloggerFields
+          : prefs.copy.bloggerFields
+    }
+  })
 }

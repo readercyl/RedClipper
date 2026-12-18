@@ -30,10 +30,12 @@ class TestRedClipperCli(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.cfg_dir = self.root / "cfg"
         self.data_dir = self.root / "bench_data"
+        os.environ["REDCLIPPER_SKIP_BROWSER_SCAN"] = "1"
         self.rc = load_cli(self.cfg_dir)
 
     def tearDown(self) -> None:
         os.environ.pop("REDCLIPPER_CONFIG_DIR", None)
+        os.environ.pop("REDCLIPPER_SKIP_BROWSER_SCAN", None)
         self.tmp.cleanup()
 
     def test_config_set_and_save_note_and_creator_full_fields(self) -> None:
@@ -246,6 +248,74 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertFalse(lk4["data"]["exists"])
         rec_resp = self.rc.handle_native_request({"action": "list_recent", "payload": {"limit": 5}})
         self.assertEqual(rec_resp["data"], [])
+
+    def test_preferences_sync_dynamic_scopes_crud_and_browser_detection(self) -> None:
+        # Workbench config defining custom 3rd account
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "config.json").write_text(
+            json.dumps(
+                {
+                    "schema": "ai-media-workbench/v2",
+                    "accounts": [{"name": "青城 AI"}, {"name": "青城 AIGC"}, {"name": "青城实测"}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        cfg = self.rc.save_config({"data_dir": str(self.data_dir)})
+        rc_cfg = self.rc.main(
+            [
+                "config",
+                "set",
+                "--default-scope",
+                "青城实测",
+                "--copy-format",
+                "json",
+                "--auto-fetch-blogger",
+                "false",
+                "--number-mode",
+                "wan",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc_cfg, 0)
+        reloaded = self.rc.load_config()
+        self.assertEqual(reloaded["default_scope"], "青城实测")
+        self.assertEqual(reloaded["preferences"]["copy"]["format"], "json")
+        self.assertEqual(reloaded["preferences"]["copy"]["numberMode"], "wan")
+        self.assertFalse(reloaded["preferences"]["autoFetchBloggerForNote"])
+
+        ping = self.rc.handle_native_request({"action": "ping", "payload": {}})
+        self.assertIn("青城实测", ping["data"]["available_scopes"])
+
+        res = self.rc.save_note_to_dir(
+            reloaded,
+            {"note_id": "6a9d6e5700000000250376cc", "title": "实测新号笔记", "liked_count": 50},
+            scope_choice=reloaded["default_scope"],
+        )
+        self.assertEqual(res["account_scope"], "青城实测")
+        got = self.rc.get_item(reloaded, "note", "6a9d6e5700000000250376cc")
+        self.assertEqual(got["title"], "实测新号笔记")
+        deleted = self.rc.delete_item(reloaded, "note", "6a9d6e5700000000250376cc")
+        self.assertTrue(deleted["deleted"])
+        self.assertFalse(self.rc.lookup_item(reloaded, "note", "6a9d6e5700000000250376cc")["exists"])
+
+        # Detect Chrome UnpackedExtensions directory
+        fake_home = self.root / "fake_home"
+        unpacked = fake_home / "Library/Application Support/Google/Chrome/Profile 1/UnpackedExtensions/RedClipper"
+        unpacked.mkdir(parents=True)
+        (unpacked / "manifest.json").write_text(json.dumps({"version": "0.1.0"}), encoding="utf-8")
+        sec_pref = fake_home / "Library/Application Support/Google/Chrome/Profile 1/Secure Preferences"
+        sec_pref.write_text(
+            json.dumps({"extensions": {"settings": {self.rc.EXTENSION_ID: {"path": str(unpacked)}}}}),
+            encoding="utf-8",
+        )
+        os.environ.pop("REDCLIPPER_SKIP_BROWSER_SCAN", None)
+        with mock.patch.object(Path, "home", return_value=fake_home):
+            found = self.rc.detect_browser_extension_dirs()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["path"], str(unpacked.resolve()))
+        self.assertEqual(found[0]["version"], "0.1.0")
 
     def test_apply_zip_update_verifies_sha256_and_rolls_back_on_mismatch(self) -> None:
         inst = self.root / "ext_install"
