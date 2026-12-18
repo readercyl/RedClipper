@@ -106,11 +106,15 @@ describe("content & main-bridge integration on XHS DOM", () => {
     const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
     expect(dockHost).not.toBeNull()
 
-    // Navigating via pushState to note URL without #noteContainer still mounts floating note bar
+    // Even when #noteContainer/.note-content exists, mount at fixed top-right instead of inside note body
+    document.body.innerHTML = `<div id="noteContainer"><div class="interaction-container"><div class="note-content">正文</div></div></div>`
     history.pushState({}, "", "/explore/6a9d6e5700000000250376f0")
     await new Promise((r) => setTimeout(r, 120))
     const noteHost = document.querySelector('[data-redclipper-bar="note"]')
     expect(noteHost).not.toBeNull()
+    expect(noteHost?.parentElement).toBe(document.body)
     expect(noteHost?.shadowRoot?.querySelector(".rc-wrap.floating")).not.toBeNull()
+    expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("top: 12px; right: 20px;")
+    expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("top: calc(100% + 6px); bottom: auto;")
   })
 })
