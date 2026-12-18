@@ -70,6 +70,14 @@ function setStatus(msg: string, tone: "ok" | "err" | "" = ""): void {
   s.textContent = msg
 }
 
+function formatCompactPath(fullPath: string): string {
+  const clean = String(fullPath || "").trim()
+  if (!clean) return ""
+  const parts = clean.split("/").filter(Boolean)
+  if (parts.length <= 3) return clean
+  return `…/${parts.slice(-2).join("/")}`
+}
+
 function renderRecent(items: RecentClipItem[]): void {
   const list = el("#recent-list")
   el("#recent-count").textContent = `${items.length} 条`
@@ -78,11 +86,11 @@ function renderRecent(items: RecentClipItem[]): void {
     return
   }
   list.innerHTML = items
-    .slice(0, 5)
+    .slice(0, 3)
     .map((item) => {
       const kindLbl = item.kind === "note" ? "笔记" : "博主"
-      const title = item.title.replace(/</g, "&lt;")
-      const sub = `${kindLbl} · ${item.accountScope}${item.subtitle ? ` · ${item.subtitle.replace(/</g, "&lt;")}` : ""}`
+      const title = escHtml(item.title)
+      const sub = `${kindLbl} · ${escHtml(item.accountScope)}${item.subtitle ? ` · ${escHtml(item.subtitle)}` : ""}`
       return `
         <div class="recent-item">
           <div class="recent-main">
@@ -142,7 +150,9 @@ async function init(): Promise<void> {
     pill.textContent = modeLabel
     pill.className = "pill ok"
     const dirPath = bridgeRes.data.config?.data_dir || ""
-    footDir.innerHTML = `${iconFolder(12)} <span>保存目录：${dirPath.replace(/</g, "&lt;")}</span>`
+    const shortDir = formatCompactPath(dirPath)
+    footDir.title = dirPath
+    footDir.innerHTML = `${iconFolder(12)} <span>保存目录：${escHtml(shortDir)}</span>`
     if (Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
       renderScopeSegment(bridgeRes.data.availableScopes)
     }

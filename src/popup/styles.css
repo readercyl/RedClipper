@@ -20,8 +20,8 @@ body {
   margin: 0;
   padding: 0;
   width: 360px;
-  min-height: 460px;
-  max-height: 560px;
+  min-height: 0;
+  max-height: 580px;
   overflow-x: hidden;
   background: var(--bg);
   color: var(--ink);
@@ -187,9 +187,11 @@ body {
   font-size: 11px;
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #f2f0eb;
   color: var(--ink);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tag.xhs {
@@ -228,6 +230,10 @@ body {
   margin: 0 0 10px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.page-card:not(:has(#collect-controls:not([hidden]))) .page-sub {
+  margin-bottom: 0;
 }
 
 .control-row {
@@ -342,6 +348,10 @@ body {
   min-height: 16px;
 }
 
+.status:empty {
+  display: none;
+}
+
 .status.ok {
   color: var(--ok);
 }
@@ -355,12 +365,14 @@ body {
   font-weight: 600;
 }
 
+.recent-card .card-head {
+  margin-bottom: 8px;
+}
+
 .recent-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 150px;
-  overflow-y: auto;
 }
 
 .recent-item {
@@ -375,6 +387,7 @@ body {
 }
 
 .recent-main {
+  flex: 1;
   min-width: 0;
 }
 
@@ -415,7 +428,19 @@ body {
 }
 
 .foot-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.foot-dir svg {
+  flex-shrink: 0;
+}
+
+.foot-dir span {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
