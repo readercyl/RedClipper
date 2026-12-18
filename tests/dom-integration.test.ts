@@ -64,4 +64,53 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(data.image_count).toBe(2)
     expect(data.liked_count).toBe(200)
   })
+
+  it("emits URL_CHANGE on MAIN pushState and keeps RedClipper visible across XHS pages", async () => {
+    ;(globalThis as unknown as Record<string, unknown>).chrome = {
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {}
+        }
+      },
+      runtime: {
+        sendMessage: async (msg: Record<string, unknown>) => {
+          if (msg.type === "BRIDGE_STATUS") {
+            return {
+              ok: true,
+              data: {
+                connected: true,
+                mode: "workbench",
+                availableScopes: ["青城 AI", "青城 AIGC"],
+                notesCount: 10,
+                creatorsCount: 2,
+                recent: []
+              }
+            }
+          }
+          if (msg.type === "LOOKUP_ITEM") {
+            return { ok: true, data: { exists: false, id: "xhs:6a9d6e5700000000250376f0" } }
+          }
+          return { ok: true }
+        },
+        onMessage: { addListener: () => {} }
+      }
+    }
+
+    await import("../src/injected/main-bridge")
+    await import("../src/content/index")
+
+    // Browse page (/explore) always shows floating RedClipper dock
+    history.pushState({}, "", "/explore")
+    await new Promise((r) => setTimeout(r, 120))
+    const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
+    expect(dockHost).not.toBeNull()
+
+    // Navigating via pushState to note URL without #noteContainer still mounts floating note bar
+    history.pushState({}, "", "/explore/6a9d6e5700000000250376f0")
+    await new Promise((r) => setTimeout(r, 120))
+    const noteHost = document.querySelector('[data-redclipper-bar="note"]')
+    expect(noteHost).not.toBeNull()
+    expect(noteHost?.shadowRoot?.querySelector(".rc-wrap.floating")).not.toBeNull()
+  })
 })

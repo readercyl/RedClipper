@@ -19,11 +19,13 @@ description: "通过 redclipper CLI 管理小红书对标采集浏览器扩展�
    ```bash
    redclipper config set --data-dir "/path/to/target/data" --json
    ```
-   支持选项：`--default-scope auto|ai|aigc`、`--save-raw true|false`、`--raw-dir <dir>`、`--install-dir <dir>`（扩展加载目录）。
-3. **查询最近采集的笔记或博主**：
+   支持选项：`--default-scope <scope>`（`auto` 或工作台可用账号名）、`--save-raw true|false`、`--raw-dir <dir>`、`--install-dir <dir>`、`--sync-browser-dir`（自动对齐 Chrome 已加载目录）、`--copy-format default|json|csv|tsv`、`--auto-fetch-blogger true|false`、`--number-mode raw|wan|wanSuffix`、`--duration-mode human|seconds|clock`、`--topic-mode keep|normalizeTopics|removeTopics`。
+3. **查询、读取、删除对标库记录**：
    ```bash
    redclipper list --type notes --limit 10 --json
    redclipper list --type creators --query "关键词" --json
+   redclipper get --type note --id <note_id> --json
+   redclipper delete --type note --id <note_id> --json
    ```
 4. **通过文本（社媒助手/插件复制格式）或 JSON 导入对标库**：
    ```bash

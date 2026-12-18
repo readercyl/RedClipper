@@ -26,6 +26,17 @@ const el = <T extends HTMLElement>(sel: string): T => {
 let currentPrefs: ExtensionPreferences
 let pendingUpdate: UpdateInfo | null = null
 let bridgeConnected = false
+let detectedBrowserDir = ""
+
+function renderScopeOptions(scopes: string[], selected: string): void {
+  const select = el<HTMLSelectElement>("#default-scope")
+  const list = scopes.length ? scopes : ["青城 AI", "青城 AIGC"]
+  select.innerHTML = [
+    `<option value="auto">自动判断（推荐）</option>`,
+    ...list.map((sc) => `<option value="${sc.replace(/"/g, "&quot;")}">${sc.replace(/</g, "&lt;")}</option>`)
+  ].join("")
+  select.value = selected && (selected === "auto" || list.includes(selected)) ? selected : "auto"
+}
 
 function setStatus(selector: string, msg: string, tone: "ok" | "err" | "" = ""): void {
   const target = el(selector)
@@ -67,6 +78,7 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
   const badge = el("#bridge-badge")
   const guide = el("#install-guide")
   const installLine = el("#install-dir-line")
+  const alignBtn = el<HTMLButtonElement>("#align-browser-dir")
   const reloadBtn = el<HTMLButtonElement>("#reload-extension")
   const runningVer = chrome.runtime.getManifest().version
 
@@ -74,18 +86,25 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     bridgeConnected = true
     guide.hidden = true
     const cfg = res.data.config
-    if (cfg.default_scope && currentPrefs && currentPrefs.defaultScope !== cfg.default_scope) {
-      currentPrefs = await savePreferences({ ...currentPrefs, defaultScope: cfg.default_scope })
-    }
+    currentPrefs = await loadPreferences()
+    applyCopyPrefsToForm(currentPrefs)
+    const availScopes = res.data.availableScopes || ["青城 AI", "青城 AIGC"]
+    renderScopeOptions(availScopes, cfg.default_scope || currentPrefs.defaultScope)
     const modeName = res.data.mode === "workbench" ? "已对接自媒体工作台" : "本地文件夹模式"
     badge.textContent = `${modeName} · 笔记 ${res.data.notesCount ?? 0} / 博主 ${res.data.creatorsCount ?? 0}`
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
     el<HTMLInputElement>("#save-raw").checked = cfg.save_raw !== false
-    el<HTMLSelectElement>("#default-scope").value = cfg.default_scope || currentPrefs.defaultScope
-    if (cfg.install_dir) {
-      installLine.textContent = `安装目录：${cfg.install_dir}（GitHub: ${cfg.github_repo || "readercyl/RedClipper"}）`
+    detectedBrowserDir = res.data.browserInstallDir || ""
+    if (detectedBrowserDir && cfg.install_dir !== detectedBrowserDir) {
+      alignBtn.hidden = false
+      installLine.textContent = `当前 install_dir：${cfg.install_dir || "未设置"}（检测到浏览器加载目录：${detectedBrowserDir}，建议点击「对齐浏览器加载目录」）`
+    } else {
+      alignBtn.hidden = true
+      if (cfg.install_dir) {
+        installLine.textContent = `安装目录：${cfg.install_dir}（GitHub: ${cfg.github_repo || "readercyl/RedClipper"}）`
+      }
     }
     if (res.data.diskVersion && compareVersions(res.data.diskVersion, runningVer) > 0) {
       reloadBtn.textContent = `立即重载启用 v${res.data.diskVersion}`
@@ -104,6 +123,8 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     return res.data
   } else {
     bridgeConnected = false
+    detectedBrowserDir = ""
+    alignBtn.hidden = true
     reloadBtn.hidden = true
     badge.textContent = "未连接本机桥接"
     guide.hidden = false
@@ -170,6 +191,21 @@ async function init(): Promise<void> {
     void refreshBridge()
   })
 
+  el("#align-browser-dir").addEventListener("click", async () => {
+    if (!detectedBrowserDir) return
+    setStatus("#bridge-status", "正在对齐浏览器加载目录…")
+    const res = (await chrome.runtime.sendMessage({
+      type: "BRIDGE_SET_CONFIG",
+      patch: { install_dir: detectedBrowserDir }
+    })) as BridgeResponse<BridgeConfig>
+    if (!res?.ok) {
+      setStatus("#bridge-status", res?.error || "对齐失败", "err")
+      return
+    }
+    await refreshBridge()
+    setStatus("#bridge-status", "已对齐浏览器加载目录", "ok")
+  })
+
   el("#save-bridge-config").addEventListener("click", async () => {
     const defaultScope = el<HTMLSelectElement>("#default-scope").value as AccountScopeChoice
     const autoFetch = el<HTMLInputElement>("#auto-fetch-blogger").checked
@@ -188,7 +224,10 @@ async function init(): Promise<void> {
       install_dir: el<HTMLInputElement>("#install-dir").value.trim(),
       raw_dir: el<HTMLInputElement>("#raw-dir").value.trim(),
       save_raw: el<HTMLInputElement>("#save-raw").checked,
-      default_scope: defaultScope
+      default_scope: defaultScope,
+      preferences: {
+        autoFetchBloggerForNote: autoFetch
+      }
     }
     setStatus("#bridge-status", "正在保存配置…")
     const res = (await chrome.runtime.sendMessage({
@@ -248,7 +287,18 @@ async function init(): Promise<void> {
         bloggerFields
       }
     })
-    setStatus("#copy-status", "复制偏好已保存", "ok")
+    if (bridgeConnected) {
+      await chrome.runtime.sendMessage({
+        type: "BRIDGE_SET_CONFIG",
+        patch: {
+          preferences: {
+            autoFetchBloggerForNote: currentPrefs.autoFetchBloggerForNote,
+            copy: currentPrefs.copy
+          }
+        }
+      })
+    }
+    setStatus("#copy-status", "复制偏好已保存并同步本机", "ok")
   })
 
   const checkBtn = el<HTMLButtonElement>("#check-update")

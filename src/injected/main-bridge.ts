@@ -482,7 +482,30 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
   throw new Error(`未知桥接指令: ${action}`)
 }
 
+function installNavigationHooks(): void {
+  const win = getWin()
+  if (win.__redclipperNavHooked) return
+  win.__redclipperNavHooked = true
+  const notify = () => {
+    window.postMessage(
+      { channel: CHANNEL, direction: "to-isolated", event: "URL_CHANGE", href: location.href },
+      location.origin
+    )
+  }
+  for (const fn of ["pushState", "replaceState"] as const) {
+    const orig = history[fn]
+    history[fn] = function (...args: Parameters<typeof orig>) {
+      const ret = orig.apply(this, args)
+      notify()
+      return ret
+    }
+  }
+  window.addEventListener("popstate", notify)
+  window.addEventListener("hashchange", notify)
+}
+
 installNetworkHooks()
+installNavigationHooks()
 
 window.addEventListener("message", (event: MessageEvent) => {
   if (event.source !== window || event.origin !== location.origin) return

@@ -1,5 +1,5 @@
-export type AccountScopeChoice = "auto" | "青城 AI" | "青城 AIGC"
-export type ResolvedAccountScope = "青城 AI" | "青城 AIGC"
+export type AccountScopeChoice = "auto" | "青城 AI" | "青城 AIGC" | (string & {})
+export type ResolvedAccountScope = "青城 AI" | "青城 AIGC" | (string & {})
 
 export type CopyFormat = "default" | "json" | "csv" | "tsv"
 export type ContentTopicMode = "keep" | "normalizeTopics" | "removeTopics"
@@ -92,6 +92,11 @@ export interface ExtensionPreferences {
   copy: CopyPreferences
 }
 
+export interface BridgePreferences {
+  autoFetchBloggerForNote?: boolean
+  copy?: Partial<CopyPreferences>
+}
+
 export interface BridgeConfig {
   data_dir: string
   raw_dir: string
@@ -99,6 +104,8 @@ export interface BridgeConfig {
   default_scope: AccountScopeChoice
   install_dir: string
   github_repo: string
+  available_scopes?: string[]
+  preferences?: BridgePreferences
   mode?: "workbench" | "folder"
 }
 
@@ -108,6 +115,8 @@ export interface NativeBridgeStatus {
   diskVersion?: string
   extensionId?: string
   config?: BridgeConfig
+  availableScopes?: string[]
+  browserInstallDir?: string
   mode?: "workbench" | "folder"
   notesCount?: number
   creatorsCount?: number
