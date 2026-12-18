@@ -29,6 +29,8 @@ export type BackgroundRequest =
   | { type: "FETCH_TEXT"; url: string }
   | { type: "CHECK_UPDATE"; currentVersion: string }
   | { type: "APPLY_UPDATE"; update: UpdateInfo }
+  | { type: "LOOKUP_ITEM"; kind: "note" | "creator"; id: string; url?: string }
+  | { type: "RELOAD_EXTENSION" }
   | { type: "GET_RECENT_CLIPS" }
   | { type: "OPEN_OPTIONS" }
 

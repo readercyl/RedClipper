@@ -4,8 +4,11 @@ import type {
   BridgeResponse,
   SaveClipResult
 } from "../shared/messages"
+import { loadPreferences, savePreferences } from "../shared/prefs"
 import type {
+  AccountScopeChoice,
   BridgeConfig,
+  LookupItemResult,
   NativeBridgeStatus,
   RecentClipItem,
   UpdateInfo
@@ -16,6 +19,15 @@ export const NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 const UPDATE_ALARM_NAME = "redclipper-update-check"
 const STORAGE_RECENT_KEY = "redclipper_recent_clips"
 const STORAGE_UPDATE_KEY = "redclipper_latest_update"
+const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
+
+async function syncScopePreferenceFromBridge(scope?: AccountScopeChoice): Promise<void> {
+  if (scope !== "auto" && scope !== "青城 AI" && scope !== "青城 AIGC") return
+  const prefs = await loadPreferences()
+  if (prefs.defaultScope !== scope) {
+    await savePreferences({ ...prefs, defaultScope: scope })
+  }
+}
 
 function sendNative<T>(action: string, payload: Record<string, unknown> = {}): Promise<BridgeResponse<T>> {
   return new Promise((resolve) => {
@@ -49,11 +61,13 @@ function sendNative<T>(action: string, payload: Record<string, unknown> = {}): P
 async function getBridgeStatus(): Promise<NativeBridgeStatus> {
   const res = await sendNative<{
     host_version: string
+    disk_version?: string
     extension_id: string
     config: BridgeConfig
     mode: "workbench" | "folder"
     notes_count: number
     creators_count: number
+    recent?: RecentClipItem[]
   }>("ping")
   if (!res.ok) {
     return {
@@ -62,14 +76,20 @@ async function getBridgeStatus(): Promise<NativeBridgeStatus> {
       installHint: res.installHint
     }
   }
+  await syncScopePreferenceFromBridge(res.data.config?.default_scope)
+  if (Array.isArray(res.data.recent)) {
+    await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: res.data.recent })
+  }
   return {
     connected: true,
     hostVersion: res.data.host_version,
+    diskVersion: res.data.disk_version || res.data.host_version,
     extensionId: res.data.extension_id,
     config: res.data.config,
     mode: res.data.mode,
     notesCount: res.data.notes_count,
-    creatorsCount: res.data.creators_count
+    creatorsCount: res.data.creators_count,
+    recent: Array.isArray(res.data.recent) ? res.data.recent : undefined
   }
 }
 
@@ -129,40 +149,67 @@ chrome.runtime.onMessage.addListener(
           }
           case "BRIDGE_GET_CONFIG": {
             const res = await sendNative<BridgeConfig>("get_config")
+            if (res.ok) {
+              await syncScopePreferenceFromBridge(res.data.default_scope)
+            }
             sendResponse(res)
             return
           }
           case "BRIDGE_SET_CONFIG": {
             const res = await sendNative<BridgeConfig>("set_config", { patch: message.patch })
+            if (res.ok) {
+              await syncScopePreferenceFromBridge(res.data.default_scope)
+            }
+            sendResponse(res)
+            return
+          }
+          case "LOOKUP_ITEM": {
+            const res = await sendNative<LookupItemResult>("lookup_item", {
+              kind: message.kind,
+              id: message.id,
+              url: message.url || ""
+            })
             sendResponse(res)
             return
           }
           case "SAVE_NOTE": {
+            const notePayload: Record<string, unknown> = {
+              record: message.record,
+              account_scope: message.accountScope
+            }
+            if (typeof message.isAdSample === "boolean") {
+              notePayload.is_ad_sample = message.isAdSample
+            }
+            if (typeof message.brandName === "string") {
+              notePayload.brand_name = message.brandName
+            }
             const res = await sendNative<{
               id: string
               action: "added" | "updated"
               account_scope: string
               data_dir: string
               raw_path?: string
-            }>("save_note", {
-              record: message.record,
-              account_scope: message.accountScope,
-              is_ad_sample: Boolean(message.isAdSample),
-              brand_name: message.brandName || ""
-            })
+              recent?: RecentClipItem[]
+            }>("save_note", notePayload)
             if (!res.ok) {
               sendResponse(res)
               return
             }
-            const recent = await appendRecentClip({
-              kind: "note",
-              id: res.data.id,
-              title: message.record.title || "无标题笔记",
-              subtitle: message.record["user.nickname"] || "",
-              url: message.record.url,
-              accountScope: res.data.account_scope,
-              savedAt: new Date().toISOString()
-            })
+            let recent: RecentClipItem[]
+            if (Array.isArray(res.data.recent)) {
+              recent = res.data.recent
+              await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: recent })
+            } else {
+              recent = await appendRecentClip({
+                kind: "note",
+                id: res.data.id,
+                title: message.record.title || "无标题笔记",
+                subtitle: message.record["user.nickname"] || "",
+                url: message.record.url,
+                accountScope: res.data.account_scope,
+                savedAt: new Date().toISOString()
+              })
+            }
             const out: SaveClipResult = {
               kind: "note",
               id: res.data.id,
@@ -182,6 +229,7 @@ chrome.runtime.onMessage.addListener(
               account_scope: string
               data_dir: string
               raw_path?: string
+              recent?: RecentClipItem[]
             }>("save_creator", {
               record: message.record,
               account_scope: message.accountScope
@@ -190,15 +238,21 @@ chrome.runtime.onMessage.addListener(
               sendResponse(res)
               return
             }
-            const recent = await appendRecentClip({
-              kind: "creator",
-              id: res.data.id,
-              title: message.record.nickname || message.record.red_id || message.record.user_id,
-              subtitle: message.record.red_id || message.record.ip_location || "",
-              url: message.record.url,
-              accountScope: res.data.account_scope,
-              savedAt: new Date().toISOString()
-            })
+            let recent: RecentClipItem[]
+            if (Array.isArray(res.data.recent)) {
+              recent = res.data.recent
+              await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: recent })
+            } else {
+              recent = await appendRecentClip({
+                kind: "creator",
+                id: res.data.id,
+                title: message.record.nickname || message.record.red_id || message.record.user_id,
+                subtitle: message.record.red_id || message.record.ip_location || "",
+                url: message.record.url,
+                accountScope: res.data.account_scope,
+                savedAt: new Date().toISOString()
+              })
+            }
             const out: SaveClipResult = {
               kind: "creator",
               id: res.data.id,
@@ -242,6 +296,7 @@ chrome.runtime.onMessage.addListener(
               sendResponse(res)
               return
             }
+            await chrome.storage.local.set({ [STORAGE_PENDING_UPGRADE_KEY]: res.data.version })
             await chrome.storage.local.remove(STORAGE_UPDATE_KEY)
             await chrome.action.setBadgeText({ text: "" })
             const result: ApplyUpdateResult = {
@@ -253,12 +308,27 @@ chrome.runtime.onMessage.addListener(
             setTimeout(() => chrome.runtime.reload(), 350)
             return
           }
+          case "RELOAD_EXTENSION": {
+            sendResponse({ ok: true, data: true })
+            setTimeout(() => chrome.runtime.reload(), 150)
+            return
+          }
           case "GET_RECENT_CLIPS": {
-            const stored = await chrome.storage.local.get([STORAGE_RECENT_KEY, STORAGE_UPDATE_KEY])
+            const [liveRes, stored] = await Promise.all([
+              sendNative<RecentClipItem[]>("list_recent", { limit: 8 }),
+              chrome.storage.local.get([STORAGE_RECENT_KEY, STORAGE_UPDATE_KEY])
+            ])
+            let recent: RecentClipItem[]
+            if (liveRes.ok && Array.isArray(liveRes.data)) {
+              recent = liveRes.data
+              await chrome.storage.local.set({ [STORAGE_RECENT_KEY]: recent })
+            } else {
+              recent = Array.isArray(stored[STORAGE_RECENT_KEY]) ? stored[STORAGE_RECENT_KEY] : []
+            }
             sendResponse({
               ok: true,
               data: {
-                recent: Array.isArray(stored[STORAGE_RECENT_KEY]) ? stored[STORAGE_RECENT_KEY] : [],
+                recent,
                 update: stored[STORAGE_UPDATE_KEY] || null
               }
             })

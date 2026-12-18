@@ -19,7 +19,7 @@ description: "通过 redclipper CLI 管理小红书对标采集浏览器扩展�
    ```bash
    redclipper config set --data-dir "/path/to/target/data" --json
    ```
-   支持选项：`--default-scope auto|ai|aigc`、`--save-raw true|false`、`--raw-dir <dir>`。
+   支持选项：`--default-scope auto|ai|aigc`、`--save-raw true|false`、`--raw-dir <dir>`、`--install-dir <dir>`（扩展加载目录）。
 3. **查询最近采集的笔记或博主**：
    ```bash
    redclipper list --type notes --limit 10 --json
@@ -39,4 +39,4 @@ description: "通过 redclipper CLI 管理小红书对标采集浏览器扩展�
    redclipper check-update --json
    redclipper update --json
    ```
-   升级完成后在浏览器扩展页重载即可生效；扩展设置页内的「一键升级」会自动调用同一升级通道并触发重载。
+   升级完成后在扩展 Popup 或设置页点「立即重载」（或从浏览器的扩展管理页重载）即可生效；扩展设置页内的「一键升级」会自动调用同一升级通道并触发重载。

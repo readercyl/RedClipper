@@ -1,8 +1,10 @@
 import { iconBookmarkPlus, iconCopy, iconFolder, iconSettings } from "../shared/icons"
 import type { BridgeResponse, SaveClipResult, SummaryResponse } from "../shared/messages"
 import { loadPreferences } from "../shared/prefs"
+import { compareVersions } from "../shared/semver"
 import type {
   AccountScopeChoice,
+  LookupItemResult,
   NativeBridgeStatus,
   RecentClipItem,
   UpdateInfo
@@ -16,6 +18,30 @@ const el = <T extends HTMLElement>(sel: string): T => {
 
 let activeTabId: number | undefined
 let selectedScope: AccountScopeChoice = "auto"
+let scopeManual = false
+let hasExistingScope = false
+
+function setSelectedScope(scope: AccountScopeChoice): void {
+  selectedScope = scope
+  document.querySelectorAll<HTMLButtonElement>("#scope-seg button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.scope === scope)
+  })
+}
+
+function setSaveState(exists: boolean, accountScope?: string): void {
+  const libBadge = el("#page-lib-badge")
+  const saveBtn = el<HTMLButtonElement>("#btn-save")
+  libBadge.hidden = false
+  if (exists) {
+    libBadge.className = "tag lib in"
+    libBadge.textContent = accountScope ? `已在库 · ${accountScope}` : "已在库"
+    saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>更新对标</span>`
+  } else {
+    libBadge.className = "tag lib out"
+    libBadge.textContent = "未入库"
+    saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>入对标库</span>`
+  }
+}
 
 function setStatus(msg: string, tone: "ok" | "err" | "" = ""): void {
   const s = el("#action-status")
@@ -58,16 +84,18 @@ async function init(): Promise<void> {
   el("#go-update").addEventListener("click", () => {
     void chrome.runtime.openOptionsPage()
   })
+  el("#btn-reload-ext").addEventListener("click", async () => {
+    el<HTMLButtonElement>("#btn-reload-ext").disabled = true
+    setStatus("正在重载扩展…")
+    await chrome.runtime.sendMessage({ type: "RELOAD_EXTENSION" })
+  })
 
   const prefs = await loadPreferences()
-  selectedScope = prefs.defaultScope
+  setSelectedScope(prefs.defaultScope)
   document.querySelectorAll<HTMLButtonElement>("#scope-seg button").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.scope === selectedScope)
     btn.addEventListener("click", () => {
-      selectedScope = btn.dataset.scope as AccountScopeChoice
-      document.querySelectorAll<HTMLButtonElement>("#scope-seg button").forEach((b) => {
-        b.classList.toggle("active", b === btn)
-      })
+      scopeManual = true
+      setSelectedScope(btn.dataset.scope as AccountScopeChoice)
     })
   })
 
@@ -92,12 +120,22 @@ async function init(): Promise<void> {
 
   const pill = el("#bridge-pill")
   const footDir = el("#foot-dir")
-  if (bridgeRes?.ok && bridgeRes.data.connected) {
+  const bridgeConnected = Boolean(bridgeRes?.ok && bridgeRes.data.connected)
+  if (bridgeConnected && bridgeRes?.ok) {
     const modeLabel = bridgeRes.data.mode === "workbench" ? "已连工作台" : "已连目录"
     pill.textContent = modeLabel
     pill.className = "pill ok"
     const dirPath = bridgeRes.data.config?.data_dir || ""
     footDir.innerHTML = `${iconFolder(12)} <span>保存目录：${dirPath.replace(/</g, "&lt;")}</span>`
+    const cfgScope = bridgeRes.data.config?.default_scope
+    if (cfgScope && !scopeManual && !hasExistingScope) {
+      setSelectedScope(cfgScope)
+    }
+    const manifestVer = chrome.runtime.getManifest().version
+    if (bridgeRes.data.diskVersion && compareVersions(bridgeRes.data.diskVersion, manifestVer) > 0) {
+      el("#disk-reload-banner").hidden = false
+      el("#disk-reload-text").textContent = `磁盘已升级至 v${bridgeRes.data.diskVersion}，需重载生效`
+    }
   } else {
     pill.textContent = "未连本机"
     pill.className = "pill warn"
@@ -110,6 +148,8 @@ async function init(): Promise<void> {
       el("#update-banner").hidden = false
       el("#update-text").textContent = `发现新版本 v${recentRes.data.update.version}`
     }
+  } else if (bridgeRes?.ok && Array.isArray(bridgeRes.data.recent)) {
+    renderRecent(bridgeRes.data.recent)
   }
 
   const tab = tabs[0]
@@ -149,6 +189,30 @@ async function init(): Promise<void> {
     } else {
       copyBtn.innerHTML = `${iconCopy(14)}<span>复制笔记信息</span>`
     }
+
+    if (bridgeConnected) {
+      const lookupRes = (await chrome.runtime.sendMessage({
+        type: "LOOKUP_ITEM",
+        kind: s.kind,
+        id: s.id,
+        url: s.url || tabUrl
+      })) as BridgeResponse<LookupItemResult>
+      if (lookupRes?.ok && lookupRes.data) {
+        setSaveState(lookupRes.data.exists, lookupRes.data.accountScope)
+        if (lookupRes.data.exists) {
+          const scope = lookupRes.data.accountScope
+          if (!scopeManual && (scope === "青城 AI" || scope === "青城 AIGC")) {
+            hasExistingScope = true
+            setSelectedScope(scope)
+          }
+          if (s.kind === "note") {
+            adChk.checked = Boolean(lookupRes.data.isAdSample)
+            brandInput.value = lookupRes.data.brandName || ""
+            brandInput.hidden = !adChk.checked
+          }
+        }
+      }
+    }
   } catch (err) {
     el("#page-kind-tag").textContent = "需刷新"
     el("#page-title").textContent = "请先刷新当前小红书标签页"
@@ -170,6 +234,7 @@ async function init(): Promise<void> {
       })) as BridgeResponse<SaveClipResult>
       if (!res?.ok) throw new Error(res?.error || "入库失败")
       const verb = res.data.action === "added" ? "已新增入库" : "已更新入库"
+      setSaveState(true, res.data.accountScope)
       setStatus(`${verb}（${res.data.accountScope}）`, "ok")
       renderRecent(res.data.recent || [])
     } catch (err) {

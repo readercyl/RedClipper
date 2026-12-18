@@ -1,6 +1,7 @@
 import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, NOTE_COLUMNS } from "../shared/fields"
 import type { ApplyUpdateResult, BridgeResponse } from "../shared/messages"
 import { loadPreferences, savePreferences } from "../shared/prefs"
+import { compareVersions } from "../shared/semver"
 import type {
   AccountScopeChoice,
   BridgeConfig,
@@ -13,6 +14,8 @@ import type {
   NumberFormatMode,
   UpdateInfo
 } from "../shared/types"
+
+const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
 
 const el = <T extends HTMLElement>(sel: string): T => {
   const node = document.querySelector<T>(sel)
@@ -55,7 +58,7 @@ function readCheckedKeys(containerSel: string): string[] {
   )
 }
 
-async function refreshBridge(): Promise<void> {
+async function refreshBridge(): Promise<NativeBridgeStatus | null> {
   setStatus("#bridge-status", "正在检测本机桥接…")
   const res = (await chrome.runtime.sendMessage({
     type: "BRIDGE_STATUS"
@@ -64,27 +67,49 @@ async function refreshBridge(): Promise<void> {
   const badge = el("#bridge-badge")
   const guide = el("#install-guide")
   const installLine = el("#install-dir-line")
+  const reloadBtn = el<HTMLButtonElement>("#reload-extension")
+  const runningVer = chrome.runtime.getManifest().version
 
   if (res?.ok && res.data.connected && res.data.config) {
     bridgeConnected = true
     guide.hidden = true
     const cfg = res.data.config
+    if (cfg.default_scope && currentPrefs && currentPrefs.defaultScope !== cfg.default_scope) {
+      currentPrefs = await savePreferences({ ...currentPrefs, defaultScope: cfg.default_scope })
+    }
     const modeName = res.data.mode === "workbench" ? "已对接自媒体工作台" : "本地文件夹模式"
     badge.textContent = `${modeName} · 笔记 ${res.data.notesCount ?? 0} / 博主 ${res.data.creatorsCount ?? 0}`
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
+    el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
     el<HTMLInputElement>("#save-raw").checked = cfg.save_raw !== false
     el<HTMLSelectElement>("#default-scope").value = cfg.default_scope || currentPrefs.defaultScope
     if (cfg.install_dir) {
       installLine.textContent = `安装目录：${cfg.install_dir}（GitHub: ${cfg.github_repo || "readercyl/RedClipper"}）`
     }
+    if (res.data.diskVersion && compareVersions(res.data.diskVersion, runningVer) > 0) {
+      reloadBtn.textContent = `立即重载启用 v${res.data.diskVersion}`
+      reloadBtn.hidden = false
+      if (!el("#update-status").textContent) {
+        setStatus(
+          "#update-status",
+          `检测到磁盘目录已是 v${res.data.diskVersion}，点击「立即重载」即可生效`,
+          "ok"
+        )
+      }
+    } else {
+      reloadBtn.hidden = true
+    }
     setStatus("#bridge-status", "本机桥接正常", "ok")
+    return res.data
   } else {
     bridgeConnected = false
+    reloadBtn.hidden = true
     badge.textContent = "未连接本机桥接"
     guide.hidden = false
     const errMsg = res && !res.ok ? res.error : res?.data?.error || "未安装本机桥接"
     setStatus("#bridge-status", errMsg, "err")
+    return null
   }
 }
 
@@ -110,7 +135,30 @@ async function init(): Promise<void> {
 
   currentPrefs = await loadPreferences()
   applyCopyPrefsToForm(currentPrefs)
-  await refreshBridge()
+
+  const pendingStore = await chrome.storage.local.get(STORAGE_PENDING_UPGRADE_KEY)
+  const pendingTarget = typeof pendingStore[STORAGE_PENDING_UPGRADE_KEY] === "string"
+    ? pendingStore[STORAGE_PENDING_UPGRADE_KEY]
+    : ""
+  if (pendingTarget) {
+    await chrome.storage.local.remove(STORAGE_PENDING_UPGRADE_KEY)
+  }
+
+  const bridgeStatus = await refreshBridge()
+
+  if (pendingTarget) {
+    if (compareVersions(version, pendingTarget) >= 0) {
+      setStatus("#update-status", `已成功升级并重载至 v${version}`, "ok")
+    } else if (bridgeStatus?.diskVersion && compareVersions(bridgeStatus.diskVersion, pendingTarget) >= 0) {
+      setStatus(
+        "#update-status",
+        `install_dir 已更新为 v${bridgeStatus.diskVersion}，但 Chrome 当前运行的扩展目录仍是 v${version}；请核对上方 install_dir 是否为浏览器加载的文件夹，或在该目录运行 host/install.sh。`,
+        "err"
+      )
+    } else {
+      setStatus("#update-status", `扩展已重载，当前运行版本 v${version}`, "")
+    }
+  }
 
   el("#copy-install-cmd").addEventListener("click", async () => {
     const cmd = el("#install-cmd").textContent || ""
@@ -137,6 +185,7 @@ async function init(): Promise<void> {
     }
     const patch: Partial<BridgeConfig> = {
       data_dir: el<HTMLInputElement>("#data-dir").value.trim(),
+      install_dir: el<HTMLInputElement>("#install-dir").value.trim(),
       raw_dir: el<HTMLInputElement>("#raw-dir").value.trim(),
       save_raw: el<HTMLInputElement>("#save-raw").checked,
       default_scope: defaultScope
@@ -204,7 +253,14 @@ async function init(): Promise<void> {
 
   const checkBtn = el<HTMLButtonElement>("#check-update")
   const applyBtn = el<HTMLButtonElement>("#apply-update")
+  const reloadBtn = el<HTMLButtonElement>("#reload-extension")
   const dlLink = el<HTMLAnchorElement>("#download-update")
+
+  reloadBtn.addEventListener("click", async () => {
+    reloadBtn.disabled = true
+    setStatus("#update-status", "正在重载扩展…")
+    await chrome.runtime.sendMessage({ type: "RELOAD_EXTENSION" })
+  })
 
   checkBtn.addEventListener("click", async () => {
     setStatus("#update-status", "正在检查 GitHub Releases…")
