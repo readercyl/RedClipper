@@ -1,10 +1,12 @@
 import {
   extractBloggerRecord,
   extractNoteRecord,
+  normalizeKeysToSnakeCase,
   normalizeXhsIdFromUrl,
   parseCountValue,
   unwrapVueState
 } from "../shared/xhs-extract"
+import { buildSignedXhsHeaders } from "./xhs-sign"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 
@@ -168,8 +170,41 @@ function extractInitialStateFromHtml(html: string): Record<string, unknown> | nu
   const endScript = slice.indexOf("</script>")
   const raw = (endScript >= 0 ? slice.slice(0, endScript) : slice).trim().replace(/;+\s*$/, "")
   // SSR JSON sometimes emits `undefined` for empty fields
-  const sanitized = raw.replace(/:\s*undefined\b/g, ":null")
+  const sanitized = raw.replace(/([:\[,]\s*)undefined\b/g, "$1null")
   return tryJsonParse(sanitized)
+}
+
+function readFallbackCoverFromDom(): string {
+  try {
+    const og =
+      (document.querySelector('meta[property="og:image"], meta[name="og:image"]') as HTMLMetaElement | null)
+        ?.content || ""
+    if (og && og.startsWith("http")) return og.trim()
+
+    const videoPoster = (document.querySelector("#noteContainer video") as HTMLVideoElement | null)?.poster || ""
+    if (videoPoster && videoPoster.startsWith("http")) return videoPoster.trim()
+
+    const xgPoster = document.querySelector("#noteContainer .xgplayer-poster") as HTMLElement | null
+    const bgMatch = xgPoster?.style?.backgroundImage?.match(/url\(["']?(https?:\/\/[^"')]+)["']?\)/i)
+    if (bgMatch?.[1]) return bgMatch[1].trim()
+
+    const slideImg = document.querySelector(
+      "#noteContainer .swiper-slide img, #noteContainer .note-slider-img img, #noteContainer .media-container img"
+    ) as HTMLImageElement | null
+    if (slideImg?.src && slideImg.src.startsWith("http")) return slideImg.src.trim()
+  } catch {
+    // ignore DOM fallback errors
+  }
+  return ""
+}
+
+function hasMediaInRawNote(note: Record<string, unknown> | null | undefined): boolean {
+  if (!note || typeof note !== "object") return false
+  const n = normalizeKeysToSnakeCase(note) as Record<string, unknown>
+  const imgs = Array.isArray(n.image_list) ? n.image_list : []
+  if (imgs.length > 0) return true
+  const cover = n.cover as Record<string, unknown> | undefined
+  return Boolean(cover && (cover.url_default || cover.url || cover.url_pre))
 }
 
 async function fetchSsrState(targetUrl: string): Promise<Record<string, unknown> | null> {
@@ -192,22 +227,12 @@ async function fetchSignedWebApi(
   bodyObj?: Record<string, unknown>
 ): Promise<Record<string, unknown> | null> {
   const win = getWin()
-  const signer = win._webmsxyw
-  if (typeof signer !== "function") return null
+  const headers = buildSignedXhsHeaders(apiPathWithQuery, bodyObj, win)
+  if (!headers) return null
   try {
-    const signed = (signer as (url: string, data?: unknown) => Record<string, unknown>)(
-      apiPathWithQuery,
-      bodyObj
-    )
-    if (!signed || !signed["X-s"] || !signed["X-t"]) return null
     const baseUrl = location.hostname.includes("rednote.com")
       ? "https://webapi.rednote.com"
       : "https://edith.xiaohongshu.com"
-    const headers: Record<string, string> = {
-      "X-s": String(signed["X-s"]),
-      "X-t": String(signed["X-t"]),
-      "Content-Type": "application/json;charset=UTF-8"
-    }
     const res = await fetch(`${baseUrl}${apiPathWithQuery}`, {
       method,
       credentials: "include",
@@ -240,37 +265,49 @@ async function resolveRawNote(noteId: string): Promise<Record<string, unknown> |
   const noteMap = ((state?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
     {}) as Record<string, Record<string, unknown>>
   const fromState = noteMap[noteId]?.note
-  if (fromState && typeof fromState === "object" && Object.keys(fromState).length > 0) {
-    return fromState as Record<string, unknown>
-  }
   const fromCache = cache.notes.get(noteId)
-  if (fromCache && Object.keys(fromCache).length > 0) {
-    return fromCache
+  let baseNote: Record<string, unknown> | null =
+    fromCache && Object.keys(fromCache).length > 0
+      ? fromCache
+      : fromState && typeof fromState === "object" && Object.keys(fromState).length > 0
+        ? (fromState as Record<string, unknown>)
+        : null
+
+  if (!baseNote || !hasMediaInRawNote(baseNote)) {
+    const sp = new URLSearchParams(location.search)
+    const feedData = await fetchSignedWebApi("/api/sns/web/v1/feed", "POST", {
+      source_note_id: noteId,
+      image_formats: ["jpg", "webp", "avif"],
+      extra: { need_body_topic: "1" },
+      xsec_source: sp.get("xsec_source") || "pc_feed",
+      xsec_token: sp.get("xsec_token") || ""
+    })
+    const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
+    const card = feedItems[0]?.note_card
+    if (card && typeof card === "object") {
+      baseNote = baseNote ? { ...baseNote, ...(card as Record<string, unknown>) } : (card as Record<string, unknown>)
+      cache.notes.set(noteId, baseNote)
+    }
   }
 
-  const sp = new URLSearchParams(location.search)
-  const feedData = await fetchSignedWebApi("/api/sns/web/v1/feed", "POST", {
-    source_note_id: noteId,
-    image_formats: ["jpg", "webp", "avif"],
-    extra: { need_body_topic: "1" },
-    xsec_source: sp.get("xsec_source") || "pc_feed",
-    xsec_token: sp.get("xsec_token") || ""
-  })
-  const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
-  const card = feedItems[0]?.note_card
-  if (card && typeof card === "object") {
-    cache.notes.set(noteId, card as Record<string, unknown>)
-    return card as Record<string, unknown>
+  if (!baseNote || !hasMediaInRawNote(baseNote)) {
+    const ssr = await fetchSsrState(location.href)
+    const ssrMap = ((ssr?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
+      {}) as Record<string, Record<string, unknown>>
+    const ssrNote = ssrMap[noteId]?.note
+    if (ssrNote && typeof ssrNote === "object") {
+      baseNote = baseNote ? { ...baseNote, ...(ssrNote as Record<string, unknown>) } : (ssrNote as Record<string, unknown>)
+    }
   }
 
-  const ssr = await fetchSsrState(location.href)
-  const ssrMap = ((ssr?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
-    {}) as Record<string, Record<string, unknown>>
-  const ssrNote = ssrMap[noteId]?.note
-  if (ssrNote && typeof ssrNote === "object") {
-    return ssrNote as Record<string, unknown>
+  if (baseNote && !hasMediaInRawNote(baseNote)) {
+    const domCover = readFallbackCoverFromDom()
+    if (domCover) {
+      baseNote = { ...baseNote, cover: { url_default: domCover } }
+    }
   }
-  return null
+
+  return baseNote
 }
 
 async function resolveRawBlogger(
@@ -294,7 +331,7 @@ async function resolveRawBlogger(
     `/api/sns/web/v1/user/otherinfo?target_user_id=${encodeURIComponent(userId)}`,
     "GET"
   )
-  if (apiData && (apiData.basic_info || apiData.interactions)) {
+  if (apiData && (apiData.basic_info || apiData.basicInfo || apiData.interactions)) {
     cache.bloggers.set(userId, apiData)
     return apiData
   }
@@ -327,11 +364,13 @@ function scrapeFallbackNoteFromDom(noteId: string): Record<string, unknown> | nu
     (container.querySelector(".author-wrapper a[href*='/user/profile/']") as HTMLAnchorElement | null)?.href || ""
   const authorIdMatch = /\/user\/profile\/([0-9a-zA-Z]{24})/.exec(authorHref)
   if (!title && !desc && !nickname) return null
+  const domCover = readFallbackCoverFromDom()
   return {
     note_id: noteId,
     title,
     desc,
     type: container.querySelector("video") ? "video" : "normal",
+    ...(domCover ? { cover: { url_default: domCover } } : {}),
     interact_info: {
       liked_count: (container.querySelector(".like-wrapper .count")?.textContent || "").trim(),
       collected_count: (container.querySelector(".collect-wrapper .count")?.textContent || "").trim(),
@@ -439,11 +478,11 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
     }
     let rawBlogger: Record<string, unknown> | null = null
     if (payload.includeBlogger !== false) {
-      const unwrapped = unwrapVueState(rawNote)
-      const userObj = (unwrapped.user || {}) as Record<string, unknown>
-      const uid = String(userObj.user_id || userObj.userId || "").trim()
+      const normalized = normalizeKeysToSnakeCase(rawNote) as Record<string, unknown>
+      const userObj = (normalized.user || {}) as Record<string, unknown>
+      const uid = String(userObj.user_id || "").trim()
       if (uid) {
-        const token = String(userObj.xsec_token || "").trim()
+        const token = String(userObj.xsec_token || normalized.xsec_token || "").trim()
         const hint = token
           ? `${location.origin}/user/profile/${uid}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_note`
           : `${location.origin}/user/profile/${uid}`

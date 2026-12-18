@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "RedClipper · 小红书对标采集",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "在小红书页面一键采集完整笔记与博主字段至本地对标库，支持复制全部字段、CLI 调控与 GitHub 在线更新。",
   "minimum_chrome_version": "116",
   "icons": {
