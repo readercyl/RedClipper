@@ -11,7 +11,7 @@ import type {
 } from "./types"
 
 export type BackgroundRequest =
-  | { type: "BRIDGE_STATUS" }
+  | { type: "BRIDGE_STATUS"; includeBrowserDirs?: boolean }
   | { type: "BRIDGE_GET_CONFIG" }
   | { type: "BRIDGE_SET_CONFIG"; patch: Partial<BridgeConfig> }
   | {
@@ -26,7 +26,6 @@ export type BackgroundRequest =
       record: XhsBloggerRecord
       accountScope: AccountScopeChoice
     }
-  | { type: "FETCH_TEXT"; url: string }
   | { type: "CHECK_UPDATE"; currentVersion: string }
   | { type: "APPLY_UPDATE"; update: UpdateInfo }
   | { type: "LOOKUP_ITEM"; kind: "note" | "creator"; id: string; url?: string }

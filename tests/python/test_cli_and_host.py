@@ -340,6 +340,7 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(ping["data"]["config"]["data_dir"], str(self.data_dir.resolve()))
         self.assertEqual(ping["data"]["host_version"], self.rc.HOST_VERSION)
         self.assertEqual(ping["data"]["disk_version"], self.rc.HOST_VERSION)
+        self.assertFalse(ping["data"]["config"]["preferences"]["autoFetchBloggerForNote"])
 
     def test_apply_zip_update_verifies_sha256_and_rolls_back_on_mismatch(self) -> None:
         inst = self.root / "ext_install"
@@ -365,6 +366,103 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(res["version"], "0.2.0")
         self.assertEqual((inst / "marker.txt").read_text(encoding="utf-8"), "new")
         self.assertEqual(self.rc.get_installed_version(inst), "0.2.0")
+
+    def test_security_validation_for_repo_and_zip_updates(self) -> None:
+        with self.assertRaises(ValueError):
+            self.rc.save_config({"data_dir": str(self.data_dir), "github_repo": "bad repo/../evil"})
+
+        inst = self.root / "ext_sec"
+        inst.mkdir()
+        (inst / "manifest.json").write_text(json.dumps({"version": "0.1.0"}), encoding="utf-8")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            self.rc.apply_zip_update(
+                inst,
+                "0.2.0",
+                "https://github.com/readercyl/RedClipper/releases/download/v0.2.0/RedClipper-v0.2.0.zip",
+                "",
+            )
+        self.assertIn("SHA-256", str(ctx.exception))
+
+        symlink_zip = self.root / "symlink.zip"
+        with zipfile.ZipFile(symlink_zip, "w") as zf:
+            info = zipfile.ZipInfo("evil_link")
+            info.create_system = 3
+            info.external_attr = (0o120777) << 16
+            zf.writestr(info, "/etc/passwd")
+        with self.assertRaises(RuntimeError):
+            self.rc.apply_zip_update(inst, "0.2.0", str(symlink_zip), "")
+
+        slip_zip = self.root / "slip.zip"
+        with zipfile.ZipFile(slip_zip, "w") as zf:
+            zf.writestr("../escape.txt", "pwn")
+        with self.assertRaises(RuntimeError):
+            self.rc.apply_zip_update(inst, "0.2.0", str(slip_zip), "")
+
+    def test_native_host_id_correlation_cache_and_ping_scan_gating(self) -> None:
+        self.rc.save_config({"data_dir": str(self.data_dir), "default_scope": "auto"})
+
+        with mock.patch.object(
+            self.rc,
+            "detect_browser_extension_dirs",
+            return_value=[{"browser": "Chrome", "profile": "Default", "path": "/tmp/x", "name": "RedClipper"}],
+        ) as scan_mock:
+            p1 = self.rc.handle_native_request({"action": "ping", "payload": {}})
+            self.assertTrue(p1["ok"])
+            self.assertEqual(scan_mock.call_count, 0)
+            p2 = self.rc.handle_native_request({"action": "ping", "payload": {"include_browser_dirs": True}})
+            self.assertTrue(p2["ok"])
+            self.assertEqual(scan_mock.call_count, 1)
+
+        miss = self.rc.handle_native_request({"action": "lookup_item", "payload": {"kind": "note", "id": "6a9d6e5700000000250376ff"}})
+        self.assertFalse(miss["data"]["exists"])
+
+        saved = self.rc.handle_native_request(
+            {
+                "action": "save_note",
+                "payload": {
+                    "record": {
+                        "note_id": "6a9d6e5700000000250376ff",
+                        "title": "缓存失效验证笔记",
+                        "type": "图文",
+                        "url": "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376ff",
+                    }
+                },
+            }
+        )
+        self.assertTrue(saved["ok"])
+        self.assertGreaterEqual(len(saved["data"].get("recent", [])), 1)
+
+        hit = self.rc.handle_native_request({"action": "lookup_item", "payload": {"kind": "note", "id": "6a9d6e5700000000250376ff"}})
+        self.assertTrue(hit["data"]["exists"])
+
+        def frame(obj: dict) -> bytes:
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            return struct.pack("<I", len(raw)) + raw
+
+        in_buf = io.BytesIO(
+            frame({"id": 42, "action": "ping", "payload": {}})
+            + frame({"id": 99, "action": "set_config", "payload": {"patch": {"github_repo": "bad/repo/extra"}}})
+        )
+        out_buf = io.BytesIO()
+        fake_stdin = mock.Mock(buffer=in_buf)
+        fake_stdout = mock.Mock(buffer=out_buf)
+        with mock.patch.object(sys, "stdin", fake_stdin), mock.patch.object(sys, "stdout", fake_stdout):
+            self.rc.run_native_host()
+
+        out_buf.seek(0)
+        replies = []
+        while True:
+            hdr = out_buf.read(4)
+            if not hdr:
+                break
+            n = struct.unpack("<I", hdr)[0]
+            replies.append(json.loads(out_buf.read(n).decode("utf-8")))
+        self.assertEqual(len(replies), 2)
+        self.assertTrue(replies[0]["ok"])
+        self.assertEqual(replies[0]["id"], 42)
+        self.assertFalse(replies[1]["ok"])
+        self.assertEqual(replies[1]["id"], 99)
 
 
 if __name__ == "__main__":

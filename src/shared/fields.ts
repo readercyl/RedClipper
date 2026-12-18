@@ -18,29 +18,20 @@ export const NOTE_COLUMNS: ColumnDef<XhsNoteRecord>[] = [
   { key: "title", name: "笔记标题", category: "笔记信息", defaultEnabled: true, kind: "text" },
   { key: "content", name: "笔记内容", category: "笔记信息", defaultEnabled: true, kind: "content" },
   { key: "tag_list", name: "笔记话题", category: "笔记信息", defaultEnabled: true, kind: "tags" },
-  { key: "liked_count", name: "点赞量", category: "笔记信息", defaultEnabled: true, kind: "number" },
-  { key: "collected_count", name: "收藏量", category: "笔记信息", defaultEnabled: true, kind: "number" },
-  { key: "comment_count", name: "评论量", category: "笔记信息", defaultEnabled: true, kind: "number" },
-  { key: "share_count", name: "分享量", category: "笔记信息", defaultEnabled: true, kind: "number" },
-  { key: "create_date", name: "发布日期", category: "笔记信息", defaultEnabled: false, kind: "text" },
-  { key: "create_time", name: "发布时间", category: "笔记信息", defaultEnabled: true, kind: "date" },
-  { key: "update_time", name: "更新时间", category: "笔记信息", defaultEnabled: true, kind: "date" },
-  { key: "ip_location", name: "IP地址", category: "笔记信息", defaultEnabled: true, kind: "text" },
-  { key: "user.user_id", name: "博主ID", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "user.url", name: "博主链接", category: "博主信息", defaultEnabled: true, kind: "url" },
-  { key: "user.nickname", name: "博主昵称", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "user.red_id", name: "小红书号", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "user.fans_count", name: "粉丝数", category: "博主信息", defaultEnabled: true, kind: "number" },
-  { key: "user.interaction_count", name: "获赞与收藏", category: "博主信息", defaultEnabled: true, kind: "number" },
-  { key: "user.desc", name: "博主简介", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "image_count", name: "图片数量", category: "媒体与采集", defaultEnabled: true, kind: "number" },
-  { key: "note_cover", name: "笔记封面链接", category: "媒体与采集", defaultEnabled: true, kind: "url" },
-  { key: "image_urls", name: "笔记图片链接", category: "媒体与采集", defaultEnabled: true, kind: "multiline_url" },
-  { key: "duration", name: "笔记视频时长", category: "媒体与采集", defaultEnabled: true, kind: "duration" },
-  { key: "video_play_url", name: "笔记视频链接", category: "媒体与采集", defaultEnabled: true, kind: "url" },
-  { key: "search_keywords", name: "来源关键词", category: "媒体与采集", defaultEnabled: false, kind: "tags" },
-  { key: "collected_at", name: "采集时间", category: "媒体与采集", defaultEnabled: true, kind: "date" },
-  { key: "video_transcript", name: "视频文稿", category: "媒体与采集", defaultEnabled: false, kind: "text" }
+  { key: "liked_count", name: "点赞量", category: "互动数据", defaultEnabled: true, kind: "number" },
+  { key: "collected_count", name: "收藏量", category: "互动数据", defaultEnabled: true, kind: "number" },
+  { key: "comment_count", name: "评论量", category: "互动数据", defaultEnabled: true, kind: "number" },
+  { key: "share_count", name: "分享量", category: "互动数据", defaultEnabled: true, kind: "number" },
+  { key: "create_time", name: "发布时间", category: "时间与作者", defaultEnabled: true, kind: "date" },
+  { key: "collected_at", name: "采集时间", category: "时间与作者", defaultEnabled: true, kind: "date" },
+  { key: "user.user_id", name: "博主ID", category: "时间与作者", defaultEnabled: true, kind: "text" },
+  { key: "user.url", name: "博主链接", category: "时间与作者", defaultEnabled: true, kind: "url" },
+  { key: "user.nickname", name: "博主昵称", category: "时间与作者", defaultEnabled: true, kind: "text" },
+  { key: "image_count", name: "图片数量", category: "媒体素材", defaultEnabled: true, kind: "number" },
+  { key: "note_cover", name: "笔记封面链接", category: "媒体素材", defaultEnabled: true, kind: "url" },
+  { key: "image_urls", name: "笔记图片链接", category: "媒体素材", defaultEnabled: true, kind: "multiline_url" },
+  { key: "duration", name: "笔记视频时长", category: "媒体素材", defaultEnabled: true, kind: "duration" },
+  { key: "video_play_url", name: "笔记视频链接", category: "媒体素材", defaultEnabled: true, kind: "url" }
 ]
 
 export const BLOGGER_COLUMNS: ColumnDef<XhsBloggerRecord>[] = [
@@ -50,19 +41,13 @@ export const BLOGGER_COLUMNS: ColumnDef<XhsBloggerRecord>[] = [
   { key: "nickname", name: "博主昵称", category: "博主信息", defaultEnabled: true, kind: "text" },
   { key: "avatar", name: "博主头像链接", category: "博主信息", defaultEnabled: true, kind: "url" },
   { key: "red_id", name: "小红书号", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "fans_count", name: "粉丝数", category: "博主信息", defaultEnabled: true, kind: "number" },
   { key: "gender", name: "博主性别", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "desc", name: "博主简介", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "interaction_count", name: "获赞与收藏", category: "博主信息", defaultEnabled: true, kind: "number" },
-  { key: "follows_count", name: "关注", category: "博主信息", defaultEnabled: true, kind: "number" },
   { key: "ip_location", name: "IP地址", category: "博主信息", defaultEnabled: true, kind: "text" },
-  { key: "profession_tag", name: "职业标签", category: "标签与统计", defaultEnabled: true, kind: "text" },
-  { key: "location_tag", name: "地区标签", category: "标签与统计", defaultEnabled: true, kind: "text" },
-  { key: "birthday_tag", name: "生日标签", category: "标签与统计", defaultEnabled: true, kind: "text" },
-  { key: "college_tag", name: "学校标签", category: "标签与统计", defaultEnabled: true, kind: "text" },
-  { key: "note_count", name: "笔记数", category: "标签与统计", defaultEnabled: true, kind: "number" },
-  { key: "search_keywords", name: "来源关键词", category: "标签与统计", defaultEnabled: false, kind: "tags" },
-  { key: "collected_at", name: "采集时间", category: "标签与统计", defaultEnabled: true, kind: "date" }
+  { key: "desc", name: "博主简介", category: "博主信息", defaultEnabled: true, kind: "text" },
+  { key: "fans_count", name: "粉丝数", category: "数据与采集", defaultEnabled: true, kind: "number" },
+  { key: "interaction_count", name: "获赞与收藏", category: "数据与采集", defaultEnabled: true, kind: "number" },
+  { key: "follows_count", name: "关注", category: "数据与采集", defaultEnabled: true, kind: "number" },
+  { key: "collected_at", name: "采集时间", category: "数据与采集", defaultEnabled: true, kind: "date" }
 ]
 
 export const DEFAULT_COPY_PREFS: CopyPreferences = {
@@ -79,7 +64,7 @@ export const DEFAULT_COPY_PREFS: CopyPreferences = {
 
 export const DEFAULT_PREFS: ExtensionPreferences = {
   defaultScope: "auto",
-  autoFetchBloggerForNote: true,
+  autoFetchBloggerForNote: false,
   copy: DEFAULT_COPY_PREFS
 }
 

@@ -9,13 +9,13 @@ import {
   formatNumberValue,
   formatRecordForCopy
 } from "../src/shared/fields"
-import { applyBridgeConfigToPreferences } from "../src/shared/prefs"
+import { applyBridgeConfigToPreferences, mergePreferences } from "../src/shared/prefs"
 import type { XhsBloggerRecord, XhsNoteRecord } from "../src/shared/types"
 
 describe("fields & formatters", () => {
-  it("exposes exact 29 note columns and 19 blogger columns", () => {
-    expect(NOTE_COLUMNS).toHaveLength(29)
-    expect(BLOGGER_COLUMNS).toHaveLength(19)
+  it("exposes streamlined 20 note columns and 13 blogger columns", () => {
+    expect(NOTE_COLUMNS).toHaveLength(20)
+    expect(BLOGGER_COLUMNS).toHaveLength(13)
   })
 
   it("formats numbers, durations, and content topics cleanly", () => {
@@ -40,12 +40,6 @@ describe("fields & formatters", () => {
       interaction_count: 60000,
       follows_count: 50,
       ip_location: "北京",
-      profession_tag: "设计师",
-      location_tag: "北京",
-      birthday_tag: "",
-      college_tag: "",
-      note_count: 12,
-      search_keywords: ["AI"],
       collected_at: 1765965600000
     }
 
@@ -84,25 +78,16 @@ describe("fields & formatters", () => {
       collected_count: 50,
       comment_count: 10,
       share_count: 5,
-      create_date: "",
       create_time: 1765958400000,
-      update_time: null,
-      ip_location: "上海",
       "user.user_id": "5e539a000000000001008331",
       "user.url": "https://www.xiaohongshu.com/user/profile/5e539a000000000001008331",
       "user.nickname": "测试博主",
-      "user.red_id": "red123",
-      "user.fans_count": 15000,
-      "user.interaction_count": 60000,
-      "user.desc": "简介",
       image_count: null,
       note_cover: "https://img.example/c.jpg",
       image_urls: "",
       duration: 65,
       video_play_url: "https://vid.example/v.mp4",
-      search_keywords: [],
-      collected_at: 1765965600000,
-      video_transcript: ""
+      collected_at: 1765965600000
     } satisfies XhsNoteRecord
 
     const jsonOut = JSON.parse(
@@ -136,5 +121,21 @@ describe("fields & formatters", () => {
     expect(synced.copy.format).toBe("json")
     expect(synced.copy.numberMode).toBe("wan")
     expect(synced.copy.noteFields).toEqual(DEFAULT_COPY_PREFS.noteFields)
+  })
+
+  it("defaults autoFetchBloggerForNote to false and prunes legacy removed field keys", () => {
+    expect(DEFAULT_PREFS.autoFetchBloggerForNote).toBe(false)
+    expect(mergePreferences(undefined).autoFetchBloggerForNote).toBe(false)
+    expect(mergePreferences({}).autoFetchBloggerForNote).toBe(false)
+    expect(mergePreferences({ autoFetchBloggerForNote: true }).autoFetchBloggerForNote).toBe(true)
+
+    const migrated = mergePreferences({
+      copy: {
+        noteFields: ["note_id", "update_time", "create_date", "user.red_id", "video_transcript", "share_count"],
+        bloggerFields: ["user_id", "profession_tag", "college_tag", "gender", "follows_count"]
+      }
+    })
+    expect(migrated.copy.noteFields).toEqual(["note_id", "share_count"])
+    expect(migrated.copy.bloggerFields).toEqual(["user_id", "gender", "follows_count"])
   })
 })

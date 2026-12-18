@@ -18,28 +18,17 @@ export interface XhsNoteRecord {
   collected_count: number | null
   comment_count: number | null
   share_count: number | null
-  create_date: string
   create_time: number | null
-  update_time: number | null
-  ip_location: string
   "user.user_id": string
   "user.url": string
   "user.nickname": string
-  "user.red_id": string
-  "user.fans_count": number | null
-  "user.interaction_count": number | null
-  "user.desc": string
   image_count: number | null
   note_cover: string
   image_urls: string
   duration: number | null
   video_play_url: string
-  search_keywords: string[]
   collected_at: number
-  video_transcript: string
-  video_subtitle_url?: string
   raw_note?: Record<string, unknown>
-  raw_blogger?: Record<string, unknown>
 }
 
 export interface XhsBloggerRecord {
@@ -55,12 +44,6 @@ export interface XhsBloggerRecord {
   interaction_count: number | null
   follows_count: number | null
   ip_location: string
-  profession_tag: string
-  location_tag: string
-  birthday_tag: string
-  college_tag: string
-  note_count: number | null
-  search_keywords: string[]
   collected_at: number
   raw_blogger?: Record<string, unknown>
 }

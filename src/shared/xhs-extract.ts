@@ -37,19 +37,26 @@ function toSnakeKey(key: string): string {
     .toLowerCase()
 }
 
+const normalizedCache = new WeakSet<object>()
+
 /** Recursively normalize camelCase keys (like XHS __INITIAL_STATE__) to snake_case. */
 export function normalizeKeysToSnakeCase<T = unknown>(
   input: T,
   seen = new WeakMap<object, unknown>()
 ): T {
+  if (input !== null && typeof input === "object" && normalizedCache.has(input as object)) {
+    return input
+  }
   const unwrapped = unwrapVueState(input)
   if (unwrapped === null || typeof unwrapped !== "object") return unwrapped
   const obj = unwrapped as Record<string, unknown>
+  if (normalizedCache.has(obj)) return unwrapped
   if (seen.has(obj)) return seen.get(obj) as T
   if (Array.isArray(obj)) {
     const arr: unknown[] = []
     seen.set(obj, arr)
     for (const item of obj) arr.push(normalizeKeysToSnakeCase(item, seen))
+    normalizedCache.add(arr)
     return arr as unknown as T
   }
   const out: Record<string, unknown> = {}
@@ -66,6 +73,7 @@ export function normalizeKeysToSnakeCase<T = unknown>(
       out[snake] = normalizedVal
     }
   }
+  normalizedCache.add(out)
   return out as T
 }
 
@@ -163,10 +171,9 @@ export function extractVideoStreams(videoInput: Record<string, unknown> | null |
   originUrl: string
   bestUrl: string
   duration: number | null
-  subtitleUrl: string
 } {
   if (!videoInput || typeof videoInput !== "object") {
-    return { originUrl: "", bestUrl: "", duration: null, subtitleUrl: "" }
+    return { originUrl: "", bestUrl: "", duration: null }
   }
   const video = normalizeKeysToSnakeCase(videoInput) as Record<string, unknown>
   const consumer = (video.consumer || {}) as Record<string, unknown>
@@ -234,38 +241,11 @@ export function extractVideoStreams(videoInput: Record<string, unknown> | null |
   const duration =
     typeof rawDur === "number" && Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : null
 
-  const subtitles = (video.subtitles || mediaV2?.subtitles || {}) as Record<string, unknown>
-  let subtitleUrl = ""
-  for (const bucket of [subtitles.source, subtitles["zh-CN"]]) {
-    if (Array.isArray(bucket) && bucket[0] && typeof bucket[0] === "object") {
-      const u = (bucket[0] as Record<string, unknown>).url
-      if (typeof u === "string" && u.trim()) {
-        subtitleUrl = u.trim()
-        break
-      }
-    }
-  }
-
   return {
     originUrl,
     bestUrl: originUrl || bestStreamUrl,
-    duration,
-    subtitleUrl
+    duration
   }
-}
-
-export function parseWebVtt(vttText: string): string {
-  const lines = String(vttText || "").replace(/\r\n/g, "\n").split("\n")
-  const out: string[] = []
-  for (const raw of lines) {
-    const line = raw.trim()
-    if (!line || line === "WEBVTT" || /^\d+$/.test(line)) continue
-    if (/^\d{2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*/.test(line)) continue
-    if (/^(NOTE|STYLE|REGION)\b/.test(line)) continue
-    const clean = line.replace(/<[^>]+>/g, "").trim()
-    if (clean && out[out.length - 1] !== clean) out.push(clean)
-  }
-  return out.join("\n")
 }
 
 export function normalizeXhsIdFromUrl(urlStr: string): { kind: "note" | "creator" | "unknown"; id: string } {
@@ -316,8 +296,6 @@ export function extractBloggerRecord(params: {
   rawBlogger: Record<string, unknown>
   userId?: string
   pageUrl: string
-  searchNoteCount?: number | null
-  searchKeywords?: string[]
   collectedAt?: number
 }): XhsBloggerRecord {
   const data = normalizeKeysToSnakeCase(params.rawBlogger || {}) as Record<string, unknown>
@@ -325,7 +303,6 @@ export function extractBloggerRecord(params: {
   const interactions = Array.isArray(data.interactions)
     ? (data.interactions as Array<Record<string, unknown>>)
     : []
-  const tags = Array.isArray(data.tags) ? (data.tags as Array<Record<string, unknown>>) : []
 
   const uid = String(params.userId || data.user_id || data.id || basic.user_id || "").trim()
   const host = pickHostname(params.pageUrl)
@@ -333,10 +310,6 @@ export function extractBloggerRecord(params: {
   const findInteraction = (type: string): number | null => {
     const hit = interactions.find((x) => x.type === type)
     return parseCountValue(hit?.count)
-  }
-  const findTag = (...types: string[]): string => {
-    const hit = tags.find((t) => types.includes(String(t.tag_type || t.tagType || "")))
-    return typeof hit?.name === "string" ? hit.name.trim() : ""
   }
 
   let gender: "男" | "女" | "" = ""
@@ -346,8 +319,6 @@ export function extractBloggerRecord(params: {
   const fans = findInteraction("fans") ?? parseCountValue(data.fans)
   const interactionCount = findInteraction("interaction")
   const followsCount = findInteraction("follows")
-  const noteCount =
-    params.searchNoteCount ?? parseCountValue(data.note_count) ?? parseCountValue(basic.note_count)
 
   const profileUrl =
     params.pageUrl && params.pageUrl.includes("/user/profile/")
@@ -369,24 +340,14 @@ export function extractBloggerRecord(params: {
     interaction_count: interactionCount,
     follows_count: followsCount,
     ip_location: String(basic.ip_location || "").trim(),
-    profession_tag: findTag("profession"),
-    location_tag: findTag("location"),
-    birthday_tag: findTag("info"),
-    college_tag: findTag("college"),
-    note_count: noteCount,
-    search_keywords: params.searchKeywords || [],
-    collected_at: params.collectedAt ?? Date.now(),
-    raw_blogger: data
+    collected_at: params.collectedAt ?? Date.now()
   }
 }
 
 export function extractNoteRecord(params: {
   rawNote: Record<string, unknown>
-  rawBlogger?: Record<string, unknown> | null
   noteId?: string
   pageUrl: string
-  searchKeywords?: string[]
-  videoTranscript?: string
   collectedAt?: number
 }): XhsNoteRecord {
   const note = normalizeKeysToSnakeCase(params.rawNote || {}) as Record<string, unknown>
@@ -438,16 +399,6 @@ export function extractNoteRecord(params: {
       : `https://${host}/user/profile/${authorId}`
     : ""
 
-  let bloggerProfile: XhsBloggerRecord | null = null
-  if (params.rawBlogger) {
-    bloggerProfile = extractBloggerRecord({
-      rawBlogger: params.rawBlogger,
-      userId: authorId,
-      pageUrl: authorUrl || `https://${host}/user/profile/${authorId}`,
-      collectedAt: params.collectedAt
-    })
-  }
-
   return {
     note_id: nid,
     url: noteUrl,
@@ -459,27 +410,15 @@ export function extractNoteRecord(params: {
     collected_count: parseCountValue(interact.collected_count ?? interact.collectedCount),
     comment_count: parseCountValue(interact.comment_count ?? interact.commentCount),
     share_count: parseCountValue(interact.share_count ?? interact.shared_count ?? interact.shareCount),
-    create_date: String(note.create_date || "").trim(),
     create_time: normalizeTs(note.time),
-    update_time: normalizeTs(note.last_update_time),
-    ip_location: String(note.ip_location || "").trim(),
     "user.user_id": authorId,
     "user.url": authorUrl,
-    "user.nickname": String(user.nickname || user.nick_name || bloggerProfile?.nickname || "").trim(),
-    "user.red_id": bloggerProfile?.red_id || "",
-    "user.fans_count": bloggerProfile?.fans_count ?? null,
-    "user.interaction_count": bloggerProfile?.interaction_count ?? null,
-    "user.desc": bloggerProfile?.desc || "",
+    "user.nickname": String(user.nickname || user.nick_name || "").trim(),
     image_count: imageCount,
     note_cover: coverUrl,
     image_urls: imageUrlsList.join("\n"),
     duration: videoInfo?.duration ?? null,
     video_play_url: videoInfo?.bestUrl || "",
-    search_keywords: params.searchKeywords || [],
-    collected_at: params.collectedAt ?? Date.now(),
-    video_transcript: params.videoTranscript || "",
-    video_subtitle_url: videoInfo?.subtitleUrl || "",
-    raw_note: note,
-    ...(params.rawBlogger ? { raw_blogger: unwrapVueState(params.rawBlogger) } : {})
+    collected_at: params.collectedAt ?? Date.now()
   }
 }

@@ -31,7 +31,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-HOST_VERSION = "0.1.7"
+HOST_VERSION = "0.2.0"
 NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
 DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
@@ -70,23 +70,58 @@ def clean_key(val: Any) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", str(val or "")).lower())
 
 
+MAX_UNZIP_BYTES = 50 * 1024 * 1024
+GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+_JSON_CACHE: Dict[str, Tuple[Tuple[int, int], Any]] = {}
+_LOOKUP_INDEX_CACHE: Dict[str, Tuple[Tuple[int, int], Dict[str, int]]] = {}
+_RECENT_CACHE: Dict[Tuple[Tuple[int, int], Tuple[int, int], int], List[Dict[str, Any]]] = {}
+
+
+def _stat_sig(path: Path) -> Optional[Tuple[int, int]]:
+    try:
+        st = path.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+
+
+def invalidate_json_cache(path: Path) -> None:
+    key = str(path.resolve())
+    _JSON_CACHE.pop(key, None)
+    _LOOKUP_INDEX_CACHE.pop(key, None)
+    _RECENT_CACHE.clear()
+
+
 def read_json(path: Path, default: Any = None) -> Any:
-    if not path.is_file():
+    sig = _stat_sig(path)
+    if sig is None:
         return default
-    return json.loads(path.read_text(encoding="utf-8"))
+    key = str(path.resolve())
+    cached = _JSON_CACHE.get(key)
+    if cached and cached[0] == sig:
+        return cached[1]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if len(_JSON_CACHE) > 32:
+        _JSON_CACHE.clear()
+    _JSON_CACHE[key] = (sig, data)
+    return data
 
 
-def atomic_json(path: Path, data: Any) -> None:
+def atomic_json(path: Path, data: Any, mode: Optional[int] = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        if mode is not None:
+            os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
     except Exception:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+    invalidate_json_cache(path)
 
 
 def default_install_dir() -> str:
@@ -101,7 +136,7 @@ def default_install_dir() -> str:
 
 def default_preferences() -> Dict[str, Any]:
     return {
-        "autoFetchBloggerForNote": True,
+        "autoFetchBloggerForNote": False,
         "copy": {
             "format": "default",
             "skipHeader": False,
@@ -273,6 +308,8 @@ def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
             val = str(patch[key]).strip()
             if key in ("data_dir", "raw_dir", "install_dir") and val:
                 val = str(Path(val).expanduser().resolve())
+            if key == "github_repo" and val and not GITHUB_REPO_RE.fullmatch(val):
+                raise ValueError(f"无效的 GitHub 仓库格式: {val}")
             cfg[key] = val
     if "save_raw" in patch and patch["save_raw"] is not None:
         cfg["save_raw"] = bool(patch["save_raw"])
@@ -286,7 +323,10 @@ def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
         cfg["default_scope"] = sc
     if not cfg["data_dir"]:
         raise ValueError("data_dir 不能为空")
-    atomic_json(CONFIG_PATH, cfg)
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(CONFIG_DIR, 0o700)
+    atomic_json(CONFIG_PATH, cfg, mode=0o600)
     return cfg
 
 
@@ -540,13 +580,101 @@ def _build_recent_list(
 
 def list_recent_items(cfg: Dict[str, Any], limit: int = 8) -> List[Dict[str, Any]]:
     data_dir = Path(cfg["data_dir"]).expanduser().resolve()
-    cases = read_json(data_dir / "cases.json", default=[])
-    creators = read_json(data_dir / "creators.json", default=[])
-    return _build_recent_list(
+    cases_path = data_dir / "cases.json"
+    creators_path = data_dir / "creators.json"
+    c_sig = _stat_sig(cases_path) or (0, 0)
+    r_sig = _stat_sig(creators_path) or (0, 0)
+    lim = max(1, int(limit or 8))
+    cache_k = (c_sig, r_sig, lim)
+    if c_sig != (0, 0) or r_sig != (0, 0):
+        cached = _RECENT_CACHE.get(cache_k)
+        if cached is not None:
+            return cached
+    cases = read_json(cases_path, default=[])
+    creators = read_json(creators_path, default=[])
+    built = _build_recent_list(
         cases if isinstance(cases, list) else [],
         creators if isinstance(creators, list) else [],
-        limit=limit,
+        limit=lim,
     )
+    if len(_RECENT_CACHE) > 16:
+        _RECENT_CACHE.clear()
+    _RECENT_CACHE[cache_k] = built
+    return built
+
+
+def _get_lookup_index(path: Path, kind: str, rows: List[Dict[str, Any]]) -> Dict[str, int]:
+    sig = _stat_sig(path)
+    key = str(path.resolve())
+    if sig is not None:
+        cached = _LOOKUP_INDEX_CACHE.get(key)
+        if cached and cached[0] == sig:
+            return cached[1]
+    index: Dict[str, int] = {}
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        if kind == "note":
+            rid = str(row.get("id") or "").strip()
+            nid = str(row.get("note_id") or "").strip().lower()
+            ubase = str(row.get("url") or "").split("?")[0].strip()
+            if rid and f"id:{rid}" not in index:
+                index[f"id:{rid}"] = idx
+            if nid and f"nid:{nid}" not in index:
+                index[f"nid:{nid}"] = idx
+            if ubase and f"url:{ubase}" not in index:
+                index[f"url:{ubase}"] = idx
+        else:
+            rid = str(row.get("id") or "").strip()
+            uid = str(row.get("platform_uid") or "").strip()
+            ubase = str(row.get("profile_url") or "").split("?")[0].strip()
+            if rid and f"id:{rid}" not in index:
+                index[f"id:{rid}"] = idx
+            if uid and f"uid:{uid}" not in index:
+                index[f"uid:{uid}"] = idx
+            if ubase and f"url:{ubase}" not in index:
+                index[f"url:{ubase}"] = idx
+    if sig is not None:
+        if len(_LOOKUP_INDEX_CACHE) > 16:
+            _LOOKUP_INDEX_CACHE.clear()
+        _LOOKUP_INDEX_CACHE[key] = (sig, index)
+    return index
+
+
+def _match_item_index_fast(
+    path: Path, rows: List[Dict[str, Any]], kind: str, item_id: str = "", url: str = ""
+) -> Tuple[Optional[int], str]:
+    clean_id = str(item_id or "").strip()
+    clean_url = str(url or "").strip()
+    index = _get_lookup_index(path, kind, rows)
+    if kind == "note":
+        nid, _, probe_key = _note_probe_key(clean_id, clean_url)
+        url_base = clean_url.split("?")[0].strip()
+        for k in (
+            f"id:{probe_key}" if probe_key else "",
+            f"nid:{nid}" if nid else "",
+            f"url:{url_base}" if url_base else "",
+        ):
+            if k and k in index:
+                return index[k], probe_key or clean_id
+        return None, probe_key or clean_id
+
+    uid = clean_id[8:] if clean_id.startswith("creator:") else clean_id
+    if not uid and clean_url:
+        m = re.search(r"/user/profile/([0-9a-zA-F]+)", clean_url)
+        if m:
+            uid = m.group(1)
+    url_base = clean_url.split("?")[0].strip()
+    probe_cid = f"creator:{uid}" if uid else clean_id
+    for k in (
+        f"id:{clean_id}" if clean_id else "",
+        f"id:creator:{uid}" if uid else "",
+        f"uid:{uid}" if uid else "",
+        f"url:{url_base}" if url_base else "",
+    ):
+        if k and k in index:
+            return index[k], probe_cid
+    return None, probe_cid
 
 
 def _match_item_index(rows: List[Dict[str, Any]], kind: str, item_id: str = "", url: str = "") -> Tuple[Optional[int], str]:
@@ -589,9 +717,10 @@ def lookup_item(cfg: Dict[str, Any], kind: str, item_id: str = "", url: str = ""
     data_dir = Path(cfg["data_dir"]).expanduser().resolve()
     norm_kind = "creator" if kind == "creator" else "note"
     fname = "creators.json" if norm_kind == "creator" else "cases.json"
-    rows = read_json(data_dir / fname, default=[])
+    fpath = data_dir / fname
+    rows = read_json(fpath, default=[])
     rows_list = rows if isinstance(rows, list) else []
-    idx, probe_key = _match_item_index(rows_list, norm_kind, item_id, url)
+    idx, probe_key = _match_item_index_fast(fpath, rows_list, norm_kind, item_id, url)
     if idx is None:
         return {"exists": False, "id": probe_key}
     found = rows_list[idx]
@@ -627,7 +756,7 @@ def delete_item(cfg: Dict[str, Any], kind: str, item_id: str, url: str = "") -> 
     with data_lock(data_dir):
         ensure_tables(data_dir)
         rows = read_json(data_dir / fname, default=[])
-        rows_list = rows if isinstance(rows, list) else []
+        rows_list = list(rows) if isinstance(rows, list) else []
         idx, probe_key = _match_item_index(rows_list, norm_kind, item_id, url)
         if idx is None:
             return {"deleted": False, "kind": norm_kind, "id": probe_key}
@@ -878,12 +1007,10 @@ def save_note_to_dir(
 
     with data_lock(data_dir):
         ensure_tables(data_dir)
-        cases = read_json(data_dir / "cases.json", default=[])
-        creators = read_json(data_dir / "creators.json", default=[])
-        if not isinstance(cases, list):
-            cases = []
-        if not isinstance(creators, list):
-            creators = []
+        raw_cases = read_json(data_dir / "cases.json", default=[])
+        raw_creators = read_json(data_dir / "creators.json", default=[])
+        cases = list(raw_cases) if isinstance(raw_cases, list) else []
+        creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
         # Pre-compute key to find existing
         _, _, probe_key = _note_probe_key(record.get("note_id") or "", record.get("url") or "")
@@ -922,6 +1049,7 @@ def save_note_to_dir(
             raw_target = raw_dir / "notes" / f"{safe_name}.json"
             atomic_json(raw_target, strip_raw_blobs(record))
             raw_path = str(raw_target)
+        recent = _build_recent_list(cases, creators, limit=8)
 
     return {
         "id": key,
@@ -929,6 +1057,7 @@ def save_note_to_dir(
         "account_scope": resolved_scope,
         "data_dir": str(data_dir),
         "raw_path": raw_path,
+        "recent": recent,
     }
 
 
@@ -944,12 +1073,10 @@ def save_creator_to_dir(
 
     with data_lock(data_dir):
         ensure_tables(data_dir)
-        cases = read_json(data_dir / "cases.json", default=[])
-        creators = read_json(data_dir / "creators.json", default=[])
-        if not isinstance(cases, list):
-            cases = []
-        if not isinstance(creators, list):
-            creators = []
+        raw_cases = read_json(data_dir / "cases.json", default=[])
+        raw_creators = read_json(data_dir / "creators.json", default=[])
+        cases = list(raw_cases) if isinstance(raw_cases, list) else []
+        creators = list(raw_creators) if isinstance(raw_creators, list) else []
 
         uid = str(record.get("user_id") or record.get("platform_uid") or "").strip()
         red_id = str(record.get("red_id") or record.get("xhs_id") or "").strip()
@@ -973,7 +1100,7 @@ def save_creator_to_dir(
         elif existing and (existing.get("account_scope") in avail_scopes or existing.get("account_scope") in VALID_SCOPES):
             resolved_scope = existing["account_scope"]
         else:
-            text_blob = f"{record.get('nickname', '')} {record.get('desc', '')} {record.get('profession_tag', '')}"
+            text_blob = f"{record.get('nickname', '')} {record.get('desc', '')}"
             resolved_scope = classify_scope_text(text_blob, cases, creators)
 
         cid, entry = normalize_creator_record(record, account_scope=resolved_scope, existing=existing)
@@ -991,6 +1118,7 @@ def save_creator_to_dir(
             raw_target = raw_dir / "creators" / f"{safe_name}.json"
             atomic_json(raw_target, strip_raw_blobs(record))
             raw_path = str(raw_target)
+        recent = _build_recent_list(cases, creators, limit=8)
 
     return {
         "id": cid,
@@ -998,6 +1126,7 @@ def save_creator_to_dir(
         "account_scope": resolved_scope,
         "data_dir": str(data_dir),
         "raw_path": raw_path,
+        "recent": recent,
     }
 
 
@@ -1084,6 +1213,8 @@ def get_installed_version(install_dir: Path) -> str:
 
 
 def check_github_release(github_repo: str, current_version: str) -> Optional[Dict[str, Any]]:
+    if not GITHUB_REPO_RE.fullmatch(str(github_repo or "").strip()):
+        raise ValueError(f"无效的 GitHub 仓库名称: {github_repo}")
     api_url = f"https://api.github.com/repos/{github_repo}/releases/latest"
     req = urllib.request.Request(
         api_url,
@@ -1151,6 +1282,8 @@ def apply_zip_update(
 
         if zip_source.startswith(("http://", "https://")):
             _validate_release_url(zip_source)
+            if not sha256_source:
+                raise RuntimeError("远程更新必须提供 SHA-256 校验文件")
             req = urllib.request.Request(zip_source, headers={"User-Agent": "RedClipper-Updater"})
             with urllib.request.urlopen(req, timeout=30) as resp:
                 zip_path.write_bytes(resp.read())
@@ -1175,10 +1308,17 @@ def apply_zip_update(
 
         stage_dir = tmp_path / "staged"
         stage_dir.mkdir()
+        stage_root = stage_dir.resolve()
+        total_bytes = 0
         with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.infolist():
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    raise RuntimeError("更新包包含非法符号链接")
+                total_bytes += max(0, int(member.file_size))
+                if total_bytes > MAX_UNZIP_BYTES:
+                    raise RuntimeError("更新包解压体积超出安全上限")
                 target = (stage_dir / member.filename).resolve()
-                if not str(target).startswith(str(stage_dir.resolve())):
+                if not target.is_relative_to(stage_root):
                     raise RuntimeError("更新包包含非法路径")
             zf.extractall(stage_dir)
 
@@ -1334,7 +1474,8 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
         creators_list = creators if isinstance(creators, list) else []
         inst_dir = Path(cfg["install_dir"]).expanduser().resolve() if cfg.get("install_dir") else None
         disk_ver = get_installed_version(inst_dir) if inst_dir else HOST_VERSION
-        browser_dirs = detect_browser_extension_dirs()
+        include_browser_dirs = bool(payload.get("include_browser_dirs"))
+        browser_dirs = detect_browser_extension_dirs() if include_browser_dirs else []
         raw_browser_dir = browser_dirs[0]["path"] if browser_dirs else ""
         is_zip_install = "UnpackedExtensions" in raw_browser_dir
         browser_dir = "" if is_zip_install else raw_browser_dir
@@ -1353,7 +1494,7 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
                 "mode": detect_data_mode(data_dir),
                 "notes_count": len(cases_list),
                 "creators_count": len(creators_list),
-                "recent": _build_recent_list(cases_list, creators_list, limit=8),
+                "recent": list_recent_items(cfg, limit=8),
             },
         }
     if action == "get_config":
@@ -1408,7 +1549,6 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
             is_ad_sample=is_ad_arg,
             brand_name=brand_arg,
         )
-        res["recent"] = list_recent_items(cfg, limit=8)
         return {"ok": True, "data": res}
     if action == "save_creator":
         record = payload.get("record") if isinstance(payload.get("record"), dict) else {}
@@ -1417,7 +1557,6 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
             record,
             scope_choice=str(payload.get("account_scope") or cfg.get("default_scope") or "auto"),
         )
-        res["recent"] = list_recent_items(cfg, limit=8)
         return {"ok": True, "data": res}
     if action == "apply_update":
         inst = Path(str(cfg.get("install_dir") or default_install_dir())).expanduser().resolve()
@@ -1433,17 +1572,23 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
 
 def run_native_host() -> None:
     while True:
+        msg: Any = None
         try:
             msg = read_native_message()
             if msg is None:
                 break
             resp = handle_native_request(msg)
+            if isinstance(msg, dict) and "id" in msg and "id" not in resp:
+                resp["id"] = msg["id"]
             write_native_message(resp)
         except EOFError:
             break
         except Exception as exc:
+            err_resp: dict[str, Any] = {"ok": False, "error": str(exc)}
+            if isinstance(msg, dict) and "id" in msg:
+                err_resp["id"] = msg["id"]
             with contextlib.suppress(Exception):
-                write_native_message({"ok": False, "error": str(exc)})
+                write_native_message(err_resp)
 
 
 def print_result(data: Any, as_json: bool) -> None:

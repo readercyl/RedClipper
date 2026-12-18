@@ -48,48 +48,68 @@ def blend(dst: tuple[float, float, float, float], src: tuple[float, float, float
 def render_icon(size: int) -> bytearray:
     buf = bytearray(size * size * 4)
     c = size / 2.0
-    pad = size * 0.06
+    pad = size * 0.055
     hw = c - pad
-    radius = size * 0.23
-    aa = 1.0
+    radius = size * 0.24
+    aa = 0.42 if size <= 32 else 0.85
+    sub = 6 if size <= 32 else 4
+    inv_sub2 = 1.0 / (sub * sub)
 
-    # Bookmark ribbon geometry in normalized [-1, 1] coords relative to half-width
+    bw = 0.33
+    bh = 0.49
+    notch_y = 0.16
+    slope = (bh - notch_y) / bw
+    norm_v = math.hypot(1.0, slope)
+    plus_arm = 0.165
+    plus_thick = 0.058 if size <= 32 else 0.050
+    plus_r = plus_thick * 0.45
+
     for y in range(size):
         for x in range(size):
-            px = x + 0.5
-            py = y + 0.5
-            d_bg = sdf_round_rect(px, py, c, c, hw, hw, radius)
-            a_bg = max(0.0, min(1.0, 0.5 - d_bg / aa))
-            # Subtle vertical richness from #EF3D56 to #D92640
-            t = max(0.0, min(1.0, py / size))
-            r_bg = (239 * (1 - t) + 217 * t) / 255.0
-            g_bg = (61 * (1 - t) + 38 * t) / 255.0
-            b_bg = (86 * (1 - t) + 64 * t) / 255.0
-            col = (r_bg, g_bg, b_bg, a_bg)
+            r_acc = g_acc = b_acc = a_acc = 0.0
+            for sy in range(sub):
+                py = y + (sy + 0.5) / sub
+                ny = (py - c) / hw
+                t = max(0.0, min(1.0, (py + (x + 0.5) * 0.25) / (size * 1.25)))
+                r_bg = (255 * (1.0 - t) + 220 * t) / 255.0
+                g_bg = (52 * (1.0 - t) + 28 * t) / 255.0
+                b_bg = (84 * (1.0 - t) + 60 * t) / 255.0
+                for sx in range(sub):
+                    px = x + (sx + 0.5) / sub
+                    nx = (px - c) / hw
 
-            # Inner crisp bookmark glyph (scaled to icon)
-            nx = (px - c) / hw
-            ny = (py - c) / hw
-            # Main bookmark body: x in [-0.36, 0.36], y in [-0.50, 0.52], bottom notch y > 0.22 + 0.30*(1 - |x|/0.36)
-            d_box = sdf_round_rect(nx, ny, 0.0, 0.01, 0.34, 0.50, 0.10)
-            # Bottom triangle cutout (inverted V)
-            notch_line = 0.50 - 0.30 * max(0.0, 1.0 - abs(nx) / 0.34)
-            d_notch = notch_line - ny  # > 0 inside cutout
-            # Combine bookmark minus notch
-            d_mark = max(d_box, d_notch)
-            # Small spark/plus cut or clean horizontal accent bar inside top of bookmark
-            d_bar = sdf_round_rect(nx, ny, 0.0, -0.20, 0.15, 0.045, 0.03)
-            # Keep solid bookmark + subtle inner cutout bar for crisp visual identity at 16-128px
-            d_final = max(d_mark, -d_bar)
-            a_mark = max(0.0, min(1.0, 0.5 - (d_final * hw) / aa))
-            if a_mark > 0.0 and a_bg > 0.0:
-                col = blend(col, (1.0, 1.0, 1.0, a_mark * 0.98 * a_bg))
+                    d_bg = sdf_round_rect(px, py, c, c, hw, hw, radius)
+                    a_bg = max(0.0, min(1.0, 0.5 - d_bg / aa))
+                    col = (r_bg, g_bg, b_bg, a_bg)
 
+                    d_box = sdf_round_rect(nx, ny, 0.0, 0.0, bw, bh, 0.095)
+                    v_y = notch_y + slope * abs(nx)
+                    d_above_v = (ny - v_y) / norm_v
+                    d_mark = max(d_box, d_above_v)
+
+                    d_h = sdf_round_rect(nx, ny, 0.0, -0.11, plus_arm, plus_thick, plus_r)
+                    d_v = sdf_round_rect(nx, ny, 0.0, -0.11, plus_thick, plus_arm, plus_r)
+                    d_plus = min(d_h, d_v)
+                    d_final = max(d_mark, -d_plus)
+
+                    a_mark = max(0.0, min(1.0, 0.5 - (d_final * hw) / aa))
+                    if a_mark > 0.0 and a_bg > 0.0:
+                        col = blend(col, (1.0, 1.0, 1.0, a_mark * 0.995 * a_bg))
+
+                    a_acc += col[3]
+                    r_acc += col[0] * col[3]
+                    g_acc += col[1] * col[3]
+                    b_acc += col[2] * col[3]
+
+            out_a = a_acc * inv_sub2
             idx = (y * size + x) * 4
-            buf[idx] = int(round(max(0.0, min(1.0, col[0])) * 255))
-            buf[idx + 1] = int(round(max(0.0, min(1.0, col[1])) * 255))
-            buf[idx + 2] = int(round(max(0.0, min(1.0, col[2])) * 255))
-            buf[idx + 3] = int(round(max(0.0, min(1.0, col[3])) * 255))
+            if out_a > 1e-6:
+                buf[idx] = int(round(max(0.0, min(1.0, (r_acc * inv_sub2) / out_a)) * 255))
+                buf[idx + 1] = int(round(max(0.0, min(1.0, (g_acc * inv_sub2) / out_a)) * 255))
+                buf[idx + 2] = int(round(max(0.0, min(1.0, (b_acc * inv_sub2) / out_a)) * 255))
+                buf[idx + 3] = int(round(max(0.0, min(1.0, out_a)) * 255))
+            else:
+                buf[idx] = buf[idx + 1] = buf[idx + 2] = buf[idx + 3] = 0
     return buf
 
 

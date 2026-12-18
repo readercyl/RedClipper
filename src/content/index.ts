@@ -20,10 +20,12 @@ import type {
   XhsBloggerRecord,
   XhsNoteRecord
 } from "../shared/types"
-import { normalizeXhsIdFromUrl, parseWebVtt } from "../shared/xhs-extract"
+import { normalizeXhsIdFromUrl } from "../shared/xhs-extract"
 
 const CHANNEL = "REDCLIPPER_BRIDGE_V1"
 const HOST_ATTR = "data-redclipper-bar"
+let syncTimer: ReturnType<typeof setTimeout> | null = null
+let lastUrl = location.href
 
 interface PendingBridgeCall {
   resolve: (data: unknown) => void
@@ -38,6 +40,7 @@ window.addEventListener("message", (event: MessageEvent) => {
   const msg = event.data as Record<string, unknown> | null
   if (!msg || msg.channel !== CHANNEL || msg.direction !== "to-isolated") return
   if (msg.event === "URL_CHANGE") {
+    lastUrl = location.href
     scheduleSync(true)
     return
   }
@@ -94,25 +97,8 @@ async function copyTextToClipboard(text: string): Promise<void> {
   if (!ok) throw new Error("写入剪贴板失败，请检查页面焦点")
 }
 
-async function enrichNoteTranscript(note: XhsNoteRecord): Promise<XhsNoteRecord> {
-  if (!note.video_subtitle_url || note.video_transcript) return note
-  try {
-    const res = (await chrome.runtime.sendMessage({
-      type: "FETCH_TEXT",
-      url: note.video_subtitle_url
-    })) as BridgeResponse<string>
-    if (res?.ok && res.data) {
-      note.video_transcript = parseWebVtt(res.data)
-    }
-  } catch {
-    // Optional native subtitle; ignore fetch failures
-  }
-  return note
-}
-
-async function collectCurrentNote(includeBlogger: boolean): Promise<XhsNoteRecord> {
-  const note = await callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", { includeBlogger })
-  return enrichNoteTranscript(note)
+async function collectCurrentNote(): Promise<XhsNoteRecord> {
+  return callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", {})
 }
 
 async function collectCurrentCreator(): Promise<XhsBloggerRecord> {
@@ -129,7 +115,7 @@ async function executeSaveAction(params: {
   const scope = params.scope || prefs.defaultScope || "auto"
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote(prefs.autoFetchBloggerForNote)
+    const record = await collectCurrentNote()
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_NOTE",
       record,
@@ -167,7 +153,7 @@ async function executeCopyAction(params: {
   const prefs = await loadPreferences()
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote(prefs.autoFetchBloggerForNote)
+    const record = await collectCurrentNote()
     if (params.fieldKey) {
       const col = NOTE_COLUMNS.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
@@ -217,39 +203,40 @@ async function executeCopyAction(params: {
 
 const SHADOW_CSS = `
   :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
-  .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 5px; padding: 4px 6px; border-radius: 999px; background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); border: 1px solid rgba(232,53,77,0.22); box-shadow: 0 3px 12px rgba(0,0,0,0.06); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
-  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 8px 22px rgba(0,0,0,0.14); }
-  .rc-wrap.collapsed { padding: 4px 9px; border-radius: 999px; cursor: pointer; }
+  .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 12px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
+  .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(23,24,28,0.11), 0 1px 3px rgba(23,24,28,0.05); }
+  .rc-wrap.collapsed { padding: 6px 10px; border-radius: 10px; cursor: pointer; }
+  .rc-wrap.collapsed:hover { border-color: rgba(23,24,28,0.22); }
   .rc-wrap:not(.collapsed) .rc-title { display: none; }
   .rc-wrap.collapsed .rc-scope-wrap, .rc-wrap.collapsed .rc-actions, .rc-wrap.collapsed .rc-status { display: none !important; }
   .rc-dock { position: fixed; top: 12px; right: 20px; z-index: 2147483640; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
-  .rc-dock-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); color: #17181C; border: 1px solid rgba(232,53,77,0.28); box-shadow: 0 6px 18px rgba(0,0,0,0.12); font-size: 11px; cursor: pointer; }
-  .rc-dock-pill:hover { border-color: #E8354D; box-shadow: 0 8px 22px rgba(232,53,77,0.18); }
+  .rc-dock-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 10px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); color: #17181C; border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); font-size: 11px; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
+  .rc-dock-pill:hover { border-color: rgba(23,24,28,0.22); box-shadow: 0 8px 24px rgba(23,24,28,0.14); }
   .rc-dock-brand { font-weight: 700; color: #17181C; }
   .rc-dock-sub { font-size: 11px; color: #666A73; }
   .rc-dock-sub.ok { color: #15803D; font-weight: 500; }
-  .rc-dock-card { pointer-events: auto; width: 264px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 11px; box-shadow: 0 12px 30px rgba(0,0,0,0.16); padding: 9px 10px; color: #17181C; font-size: 12px; display: none; }
+  .rc-dock-card { pointer-events: auto; width: 268px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); border-radius: 12px; box-shadow: 0 10px 28px rgba(23,24,28,0.14), 0 2px 6px rgba(23,24,28,0.06); padding: 10px 11px; color: #17181C; font-size: 12px; display: none; }
   .rc-dock-card.open { display: block; }
   .rc-dock-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; font-weight: 600; }
-  .rc-dock-hint { margin: 0 0 7px; font-size: 11px; color: #666A73; line-height: 1.45; }
-  .rc-dock-recent { display: flex; flex-direction: column; gap: 4px; margin-bottom: 7px; max-height: 126px; overflow-y: auto; }
-  .rc-dock-item { padding: 4px 7px; border-radius: 6px; background: #F7F6F2; font-size: 11px; color: #17181C; text-decoration: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rc-dock-hint { margin: 0 0 8px; font-size: 11px; color: #666A73; line-height: 1.45; }
+  .rc-dock-recent { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; max-height: 138px; overflow-y: auto; }
+  .rc-dock-item { padding: 6px 8px; border-radius: 8px; background: #F7F6F2; border: 1px solid rgba(23,24,28,0.06); font-size: 11px; color: #17181C; text-decoration: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background 0.15s; }
   .rc-dock-item:hover { background: #EFECE6; }
   .rc-dock-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-  .rc-dock-foot .rc-btn { height: 25px; padding: 0 10px; border-radius: 7px; }
-  .rc-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: nowrap; }
-  .rc-dot { width: 7px; height: 7px; border-radius: 999px; background: #E8354D; flex-shrink: 0; }
+  .rc-dock-foot .rc-btn { height: 26px; padding: 0 10px; border-radius: 7px; }
+  .rc-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: nowrap; }
+  .rc-dot { width: 7px; height: 7px; border-radius: 2.5px; background: #E8354D; flex-shrink: 0; }
   .rc-title { font-weight: 600; font-size: 11px; color: #17181C; white-space: nowrap; }
-  .rc-lib { font-size: 11px; padding: 2px 6px; border-radius: 999px; font-weight: 500; white-space: nowrap; line-height: 1.2; }
+  .rc-lib { font-size: 11px; padding: 2px 6px; border-radius: 6px; font-weight: 500; white-space: nowrap; line-height: 1.25; }
   .rc-lib.in { background: rgba(21,128,61,0.12); color: #15803D; }
   .rc-lib.out { background: #F4F3EF; color: #666A73; }
   .rc-scope-wrap { position: relative; display: inline-flex; }
-  .rc-scope-btn { border: 0; background: #F4F3EF; color: #17181C; font-size: 11px; height: 22px; padding: 0 7px; border-radius: 999px; cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
-  .rc-scope-btn:hover { background: #EAE7DF; }
+  .rc-scope-btn { border: 1px solid rgba(23,24,28,0.08); background: #F7F6F2; color: #17181C; font-size: 11px; height: 24px; padding: 0 7px; border-radius: 7px; cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+  .rc-scope-btn:hover { background: #EFECE6; }
   .rc-scope-menu { left: 0; right: auto; min-width: 112px; }
   .rc-scope-menu button.active { background: rgba(232,53,77,0.08); color: #E8354D; font-weight: 600; }
   .rc-actions { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
-  .rc-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 500; cursor: pointer; border: 1px solid rgba(23,24,28,0.14); background: #ffffff; color: #17181C; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap; box-sizing: border-box; }
+  .rc-btn { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 7px; font-size: 11px; font-weight: 500; cursor: pointer; border: 1px solid rgba(23,24,28,0.12); background: #ffffff; color: #17181C; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap; box-sizing: border-box; }
   .rc-btn:hover { background: #F7F6F2; }
   .rc-btn:disabled { opacity: 0.6; cursor: not-allowed; }
   .rc-btn-primary { background: #E8354D; border-color: #E8354D; color: #ffffff; }
@@ -257,13 +244,13 @@ const SHADOW_CSS = `
   .rc-split { position: relative; display: inline-flex; }
   .rc-split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
   .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 5px; }
-  .rc-icon-btn { width: 22px; padding: 0; justify-content: center; color: #666A73; }
-  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 168px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); border-radius: 9px; box-shadow: 0 10px 24px rgba(0,0,0,0.14); padding: 4px; z-index: 2147483645; display: none; }
+  .rc-icon-btn { width: 24px; padding: 0; justify-content: center; color: #666A73; }
+  .rc-menu { position: absolute; right: 0; top: calc(100% + 6px); bottom: auto; min-width: 168px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); border-radius: 10px; box-shadow: 0 10px 26px rgba(23,24,28,0.14); padding: 4px; z-index: 2147483645; display: none; }
   .rc-menu.open { display: block; }
   .rc-menu-group { font-size: 10px; color: #8A8F99; padding: 5px 8px 3px; }
   .rc-menu button { width: 100%; text-align: left; border: 0; background: transparent; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: #17181C; cursor: pointer; display: flex; align-items: center; justify-content: space-between; }
-  .rc-menu button:hover { background: #F4F3EF; }
-  .rc-status { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 32px)); display: none; align-items: center; gap: 5px; font-size: 11px; padding: 4px 10px; border-radius: 999px; background: #ffffff; border: 1px solid rgba(23,24,28,0.12); box-shadow: 0 6px 18px rgba(0,0,0,0.12); z-index: 2147483644; }
+  .rc-menu button:hover { background: #F7F6F2; }
+  .rc-status { position: absolute; right: 0; top: calc(100% + 6px); width: max-content; max-width: min(320px, calc(100vw - 32px)); display: none; align-items: center; gap: 5px; font-size: 11px; padding: 5px 10px; border-radius: 10px; background: #ffffff; border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 18px rgba(23,24,28,0.10); z-index: 2147483644; }
   .rc-status.show { display: flex; }
   .rc-status.ok { color: #15803D; }
   .rc-status.err { color: #B91C1C; }
@@ -303,6 +290,9 @@ class ActionBarManager {
   private busy = false
   private outsideAbort: AbortController | null = null
   private statusTimer: ReturnType<typeof setTimeout> | null = null
+  private bridgeMetaLoadedAt = 0
+  private lastRefreshAt = 0
+  private refreshInFlight = false
 
   constructor() {
     void loadPreferences().then((p) => {
@@ -353,8 +343,11 @@ class ActionBarManager {
     this.mount(info.kind, anchor, info.id)
   }
 
-  public refreshCurrentState(): void {
+  public refreshCurrentState(force = false): void {
     if (!this.shadow || !this.hostEl?.isConnected) return
+    const now = Date.now()
+    if (!force && (this.refreshInFlight || now - this.lastRefreshAt < 4000)) return
+    this.lastRefreshAt = now
     if (this.currentMode === "dock") {
       void this.refreshDockState()
     } else if (this.lastKind === "note" || this.lastKind === "creator") {
@@ -427,19 +420,23 @@ class ActionBarManager {
 
   private async refreshSyncState(kind: "note" | "creator", itemId: string): Promise<void> {
     const keySnapshot = `${kind}:${itemId}`
+    this.refreshInFlight = true
     try {
-      const [bridgeRes, lookupRes] = await Promise.all([
-        chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>,
-        chrome.runtime.sendMessage({
-          type: "LOOKUP_ITEM",
-          kind,
-          id: itemId,
-          url: location.href
-        }) as Promise<BridgeResponse<LookupItemResult>>
-      ])
+      const needBridgeMeta = Date.now() - this.bridgeMetaLoadedAt > 60000
+      const bridgePromise = needBridgeMeta
+        ? (chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>)
+        : Promise.resolve(null)
+      const lookupPromise = chrome.runtime.sendMessage({
+        type: "LOOKUP_ITEM",
+        kind,
+        id: itemId,
+        url: location.href
+      }) as Promise<BridgeResponse<LookupItemResult>>
+      const [bridgeRes, lookupRes] = await Promise.all([bridgePromise, lookupPromise])
       if (this.currentKey !== keySnapshot || !this.shadow) return
 
       if (bridgeRes?.ok && bridgeRes.data.connected) {
+        this.bridgeMetaLoadedAt = Date.now()
         if (
           Array.isArray(bridgeRes.data.availableScopes) &&
           bridgeRes.data.availableScopes.length &&
@@ -459,11 +456,14 @@ class ActionBarManager {
       }
     } catch {
       // Optional live status check; ignore if host unavailable
+    } finally {
+      this.refreshInFlight = false
     }
   }
 
   private async refreshDockState(): Promise<void> {
     const keySnapshot = this.currentKey
+    this.refreshInFlight = true
     try {
       const bridgeRes = (await chrome.runtime.sendMessage({
         type: "BRIDGE_STATUS"
@@ -472,6 +472,7 @@ class ActionBarManager {
       const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
       const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
       if (bridgeRes?.ok && bridgeRes.data.connected) {
+        this.bridgeMetaLoadedAt = Date.now()
         if (sub) {
           const total = (bridgeRes.data.notesCount ?? 0) + (bridgeRes.data.creatorsCount ?? 0)
           sub.className = "rc-dock-sub ok"
@@ -482,10 +483,13 @@ class ActionBarManager {
           const items = (bridgeRes.data.recent || []).slice(0, 3) as RecentClipItem[]
           recentBox.innerHTML = items.length
             ? items
-                .map(
-                  (it) =>
-                    `<a class="rc-dock-item" href="${this.escapeHtml(it.url || "#")}" target="_blank" rel="noreferrer">${it.kind === "note" ? "[笔记]" : "[博主]"} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}</a>`
-                )
+                .map((it) => {
+                  const safeHref = this.sanitizeHttpUrl(it.url)
+                  const label = `${it.kind === "note" ? "[笔记]" : "[博主]"} ${this.escapeHtml(it.title)} · ${this.escapeHtml(it.accountScope)}`
+                  return safeHref
+                    ? `<a class="rc-dock-item" href="${this.escapeHtml(safeHref)}" target="_blank" rel="noreferrer noopener">${label}</a>`
+                    : `<span class="rc-dock-item">${label}</span>`
+                })
                 .join("")
             : '<div class="rc-dock-hint">暂无采集记录，点开任意小红书笔记或博主即可入库。</div>'
         }
@@ -495,6 +499,8 @@ class ActionBarManager {
       }
     } catch {
       // Ignore transient errors
+    } finally {
+      this.refreshInFlight = false
     }
   }
 
@@ -594,7 +600,7 @@ class ActionBarManager {
             <span>RedClipper · 对标采集助手</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动显示采集与复制胶囊。</p>
+          <p class="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动显示采集与复制卡片。</p>
           <div class="rc-dock-recent" id="rc-dock-recent"></div>
           <div class="rc-dock-foot">
             <button type="button" class="rc-btn" id="rc-dock-refresh">刷新同步</button>
@@ -610,7 +616,7 @@ class ActionBarManager {
       e.stopPropagation()
       this.dockOpen = !this.dockOpen
       card?.classList.toggle("open", this.dockOpen)
-      if (this.dockOpen) void this.refreshDockState()
+      if (this.dockOpen) this.refreshCurrentState(true)
     })
     shadow.querySelector("#rc-dock-close")?.addEventListener("click", (e) => {
       e.stopPropagation()
@@ -618,7 +624,7 @@ class ActionBarManager {
     })
     shadow.querySelector("#rc-dock-refresh")?.addEventListener("click", (e) => {
       e.stopPropagation()
-      void this.refreshDockState()
+      this.refreshCurrentState(true)
     })
     shadow.querySelector("#rc-dock-opt")?.addEventListener("click", (e) => {
       e.stopPropagation()
@@ -726,7 +732,7 @@ class ActionBarManager {
           <button type="button" class="rc-btn rc-icon-btn" id="rc-opt-btn" title="打开 RedClipper 设置" aria-label="设置">
             ${iconSettings(12)}
           </button>
-          <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起为迷你胶囊" aria-label="收起">
+          <button type="button" class="rc-btn rc-icon-btn" id="rc-min-btn" title="收起为迷你卡片" aria-label="收起">
             −
           </button>
         </div>
@@ -765,7 +771,23 @@ class ActionBarManager {
   }
 
   private escapeHtml(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    return String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;")
+  }
+
+  private sanitizeHttpUrl(raw: string | undefined): string {
+    const text = String(raw || "").trim()
+    if (!text) return ""
+    try {
+      const parsed = new URL(text, location.origin)
+      return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : ""
+    } catch {
+      return ""
+    }
   }
 
   private setBusy(busy: boolean): void {
@@ -811,7 +833,7 @@ class ActionBarManager {
       e.stopPropagation()
       if (this.busy) return
       this.setBusy(true)
-      this.setStatus(kind === "note" ? "正在采集笔记与博主数据…" : "正在采集博主数据…")
+      this.setStatus(kind === "note" ? "正在采集笔记数据…" : "正在采集博主数据…")
       try {
         const saveScope = !this.scopeManual && this.existsInLib ? "auto" : this.selectedScope
         const res = await executeSaveAction({ scope: saveScope })
@@ -879,8 +901,6 @@ class ActionBarManager {
 }
 
 const barManager = new ActionBarManager()
-let syncTimer: ReturnType<typeof setTimeout> | null = null
-let lastUrl = location.href
 
 function scheduleSync(immediate = false): void {
   if (immediate) {
@@ -898,15 +918,19 @@ function scheduleSync(immediate = false): void {
   }, 150)
 }
 
-const observer = new MutationObserver(() => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href
-    scheduleSync(true)
+function ensureBodyReadyAndSync(): void {
+  if (document.body) {
+    barManager.sync()
     return
   }
-  scheduleSync(false)
-})
-observer.observe(document.documentElement, { childList: true, subtree: true })
+  const bodyObserver = new MutationObserver(() => {
+    if (document.body) {
+      bodyObserver.disconnect()
+      scheduleSync(true)
+    }
+  })
+  bodyObserver.observe(document.documentElement, { childList: true, subtree: false })
+}
 
 window.addEventListener("popstate", () => scheduleSync(true))
 window.addEventListener("hashchange", () => scheduleSync(true))
@@ -920,20 +944,23 @@ document.addEventListener("visibilitychange", () => {
     barManager.refreshCurrentState()
   }
 })
-setInterval(() => {
-  if (document.visibilityState === "visible") {
-    if (location.href !== lastUrl) {
-      lastUrl = location.href
-      barManager.sync()
-    }
-    barManager.refreshCurrentState()
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName !== "local") return
+  if (changes.redclipper_last_sync || changes.redclipper_recent_clips) {
+    barManager.refreshCurrentState(true)
   }
-}, 5000)
+})
+setInterval(() => {
+  if (document.visibilityState === "visible" && location.href !== lastUrl) {
+    lastUrl = location.href
+    barManager.sync()
+  }
+}, 20000)
 
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => scheduleSync(true), { once: true })
+  document.addEventListener("DOMContentLoaded", () => ensureBodyReadyAndSync(), { once: true })
 } else {
-  scheduleSync(true)
+  ensureBodyReadyAndSync()
 }
 
 chrome.runtime.onMessage.addListener(
