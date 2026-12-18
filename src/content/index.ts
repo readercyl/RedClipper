@@ -110,9 +110,21 @@ async function enrichNoteTranscript(note: XhsNoteRecord): Promise<XhsNoteRecord>
   return note
 }
 
-async function collectCurrentNote(includeBlogger: boolean): Promise<XhsNoteRecord> {
-  const note = await callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", { includeBlogger })
-  return enrichNoteTranscript(note)
+const EXTRA_NOTE_BLOGGER_KEYS = new Set([
+  "user.red_id",
+  "user.fans_count",
+  "user.interaction_count",
+  "user.desc"
+])
+
+async function collectCurrentNote(options: {
+  includeBlogger: boolean
+  includeTranscript: boolean
+}): Promise<XhsNoteRecord> {
+  const note = await callMainBridge<XhsNoteRecord>("EXTRACT_NOTE", {
+    includeBlogger: options.includeBlogger
+  })
+  return options.includeTranscript ? enrichNoteTranscript(note) : note
 }
 
 async function collectCurrentCreator(): Promise<XhsBloggerRecord> {
@@ -129,7 +141,10 @@ async function executeSaveAction(params: {
   const scope = params.scope || prefs.defaultScope || "auto"
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote(prefs.autoFetchBloggerForNote)
+    const record = await collectCurrentNote({
+      includeBlogger: prefs.autoFetchBloggerForNote === true,
+      includeTranscript: prefs.copy.noteFields.includes("video_transcript")
+    })
     const res = (await chrome.runtime.sendMessage({
       type: "SAVE_NOTE",
       record,
@@ -167,7 +182,15 @@ async function executeCopyAction(params: {
   const prefs = await loadPreferences()
 
   if (info.kind === "note") {
-    const record = await collectCurrentNote(prefs.autoFetchBloggerForNote)
+    const includeBlogger =
+      prefs.autoFetchBloggerForNote === true &&
+      (params.fieldKey
+        ? EXTRA_NOTE_BLOGGER_KEYS.has(params.fieldKey)
+        : prefs.copy.noteFields.some((k) => EXTRA_NOTE_BLOGGER_KEYS.has(k)))
+    const includeTranscript = params.fieldKey
+      ? params.fieldKey === "video_transcript"
+      : prefs.copy.noteFields.includes("video_transcript")
+    const record = await collectCurrentNote({ includeBlogger, includeTranscript })
     if (params.fieldKey) {
       const col = NOTE_COLUMNS.find((c) => c.key === params.fieldKey)
       if (!col) throw new Error("未知字段")
@@ -811,7 +834,7 @@ class ActionBarManager {
       e.stopPropagation()
       if (this.busy) return
       this.setBusy(true)
-      this.setStatus(kind === "note" ? "正在采集笔记与博主数据…" : "正在采集博主数据…")
+      this.setStatus(kind === "note" ? "正在采集笔记数据…" : "正在采集博主数据…")
       try {
         const saveScope = !this.scopeManual && this.existsInLib ? "auto" : this.selectedScope
         const res = await executeSaveAction({ scope: saveScope })

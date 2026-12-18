@@ -9,7 +9,7 @@ import {
   formatNumberValue,
   formatRecordForCopy
 } from "../src/shared/fields"
-import { applyBridgeConfigToPreferences } from "../src/shared/prefs"
+import { applyBridgeConfigToPreferences, mergePreferences } from "../src/shared/prefs"
 import type { XhsBloggerRecord, XhsNoteRecord } from "../src/shared/types"
 
 describe("fields & formatters", () => {
@@ -136,5 +136,12 @@ describe("fields & formatters", () => {
     expect(synced.copy.format).toBe("json")
     expect(synced.copy.numberMode).toBe("wan")
     expect(synced.copy.noteFields).toEqual(DEFAULT_COPY_PREFS.noteFields)
+  })
+
+  it("defaults autoFetchBloggerForNote to false to minimize extra XHS requests", () => {
+    expect(DEFAULT_PREFS.autoFetchBloggerForNote).toBe(false)
+    expect(mergePreferences(undefined).autoFetchBloggerForNote).toBe(false)
+    expect(mergePreferences({}).autoFetchBloggerForNote).toBe(false)
+    expect(mergePreferences({ autoFetchBloggerForNote: true }).autoFetchBloggerForNote).toBe(true)
   })
 })

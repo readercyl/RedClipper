@@ -21,7 +21,7 @@ export function mergePreferences(raw: unknown): ExtensionPreferences {
 
   return {
     defaultScope,
-    autoFetchBloggerForNote: obj.autoFetchBloggerForNote !== false,
+    autoFetchBloggerForNote: obj.autoFetchBloggerForNote === true,
     copy: {
       format:
         rawCopy.format === "json" || rawCopy.format === "csv" || rawCopy.format === "tsv"

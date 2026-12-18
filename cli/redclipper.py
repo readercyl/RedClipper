@@ -101,7 +101,7 @@ def default_install_dir() -> str:
 
 def default_preferences() -> Dict[str, Any]:
     return {
-        "autoFetchBloggerForNote": True,
+        "autoFetchBloggerForNote": False,
         "copy": {
             "format": "default",
             "skipHeader": False,

@@ -79,7 +79,7 @@ export const DEFAULT_COPY_PREFS: CopyPreferences = {
 
 export const DEFAULT_PREFS: ExtensionPreferences = {
   defaultScope: "auto",
-  autoFetchBloggerForNote: true,
+  autoFetchBloggerForNote: false,
   copy: DEFAULT_COPY_PREFS
 }
 

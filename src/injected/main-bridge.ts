@@ -54,8 +54,8 @@ function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | nul
   if (pathname === "/api/sns/web/v1/feed") {
     const items = Array.isArray(data.items) ? (data.items as Array<Record<string, unknown>>) : []
     for (const item of items) {
-      const card = (item?.note_card || item) as Record<string, unknown>
-      const nid = String(card?.note_id || item?.id || "").trim()
+      const card = (item?.note_card || item?.noteCard || item) as Record<string, unknown>
+      const nid = String(card?.note_id || card?.noteId || item?.id || "").trim()
       if (nid && card && typeof card === "object") {
         cache.notes.set(nid, card)
       }
@@ -65,7 +65,7 @@ function ingestApiPayload(urlStr: string, payload: Record<string, unknown> | nul
 
   if (pathname === "/api/sns/web/v1/user/otherinfo") {
     const uid = String(searchParams?.get("target_user_id") || "").trim()
-    if (uid && data && typeof data === "object" && (data.basic_info || data.interactions)) {
+    if (uid && data && typeof data === "object" && (data.basic_info || data.basicInfo || data.interactions)) {
       cache.bloggers.set(uid, data)
     }
     return
@@ -260,43 +260,70 @@ function getCurrentSearchKeywords(): string[] {
   return out
 }
 
-async function resolveRawNote(noteId: string): Promise<Record<string, unknown> | null> {
+function mergeDefinedRecord(
+  base: Record<string, unknown> | null | undefined,
+  overlay: Record<string, unknown> | null | undefined
+): Record<string, unknown> | null {
+  const b = base && typeof base === "object" && Object.keys(base).length > 0 ? base : null
+  const o = overlay && typeof overlay === "object" && Object.keys(overlay).length > 0 ? overlay : null
+  if (!b) return o ? { ...o } : null
+  if (!o) return { ...b }
+  const out: Record<string, unknown> = { ...b }
+  for (const [k, v] of Object.entries(o)) {
+    if (v === undefined || v === null || v === "") continue
+    if (Array.isArray(v) && v.length === 0 && Array.isArray(out[k]) && (out[k] as unknown[]).length > 0) continue
+    out[k] = v
+  }
+  return out
+}
+
+function hasXhsSigning(): boolean {
+  const win = getWin()
+  return typeof win.mnsv2 === "function" || typeof win._webmsxyw === "function"
+}
+
+function isCreatorStateMatching(pageData: Record<string, unknown>, userId: string): boolean {
+  const norm = normalizeKeysToSnakeCase(pageData) as Record<string, unknown>
+  const basic = (norm.basic_info || {}) as Record<string, unknown>
+  const stateUid = String(norm.user_id || basic.user_id || "").trim()
+  return !stateUid || stateUid === userId
+}
+
+async function resolveRawNote(noteId: string, allowNetwork = true): Promise<Record<string, unknown> | null> {
   const state = readInitialState()
   const noteMap = ((state?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
     {}) as Record<string, Record<string, unknown>>
-  const fromState = noteMap[noteId]?.note
-  const fromCache = cache.notes.get(noteId)
-  let baseNote: Record<string, unknown> | null =
-    fromCache && Object.keys(fromCache).length > 0
-      ? fromCache
-      : fromState && typeof fromState === "object" && Object.keys(fromState).length > 0
-        ? (fromState as Record<string, unknown>)
-        : null
+  const rawStateNote = noteMap[noteId]?.note
+  const fromState =
+    rawStateNote && typeof rawStateNote === "object" ? (rawStateNote as Record<string, unknown>) : null
+  const fromCache = cache.notes.get(noteId) || null
+  let baseNote = mergeDefinedRecord(fromCache, fromState)
 
-  if (!baseNote || !hasMediaInRawNote(baseNote)) {
-    const sp = new URLSearchParams(location.search)
-    const feedData = await fetchSignedWebApi("/api/sns/web/v1/feed", "POST", {
-      source_note_id: noteId,
-      image_formats: ["jpg", "webp", "avif"],
-      extra: { need_body_topic: "1" },
-      xsec_source: sp.get("xsec_source") || "pc_feed",
-      xsec_token: sp.get("xsec_token") || ""
-    })
-    const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
-    const card = feedItems[0]?.note_card
-    if (card && typeof card === "object") {
-      baseNote = baseNote ? { ...baseNote, ...(card as Record<string, unknown>) } : (card as Record<string, unknown>)
-      cache.notes.set(noteId, baseNote)
-    }
-  }
-
-  if (!baseNote || !hasMediaInRawNote(baseNote)) {
-    const ssr = await fetchSsrState(location.href)
-    const ssrMap = ((ssr?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
-      {}) as Record<string, Record<string, unknown>>
-    const ssrNote = ssrMap[noteId]?.note
-    if (ssrNote && typeof ssrNote === "object") {
-      baseNote = baseNote ? { ...baseNote, ...(ssrNote as Record<string, unknown>) } : (ssrNote as Record<string, unknown>)
+  if (!baseNote && allowNetwork) {
+    if (hasXhsSigning()) {
+      const sp = new URLSearchParams(location.search)
+      const feedData = await fetchSignedWebApi("/api/sns/web/v1/feed", "POST", {
+        source_note_id: noteId,
+        image_formats: ["jpg", "webp", "avif"],
+        extra: { need_body_topic: "1" },
+        xsec_source: sp.get("xsec_source") || "pc_feed",
+        xsec_token: sp.get("xsec_token") || ""
+      })
+      const feedItems = Array.isArray(feedData?.items) ? (feedData.items as Array<Record<string, unknown>>) : []
+      const card = feedItems[0]?.note_card || feedItems[0]?.noteCard
+      if (card && typeof card === "object") {
+        baseNote = card as Record<string, unknown>
+        cache.notes.set(noteId, baseNote)
+      }
+    } else {
+      const ssr = await fetchSsrState(location.href)
+      const ssrMap = ((ssr?.note as Record<string, unknown> | undefined)?.noteDetailMap ||
+        {}) as Record<string, Record<string, unknown>>
+      const ssrNote = ssrMap[noteId]?.note
+      if (ssrNote && typeof ssrNote === "object") {
+        baseNote = ssrNote as Record<string, unknown>
+        cache.notes.set(noteId, baseNote)
+      }
     }
   }
 
@@ -312,7 +339,8 @@ async function resolveRawNote(noteId: string): Promise<Record<string, unknown> |
 
 async function resolveRawBlogger(
   userId: string,
-  profileUrlHint?: string
+  profileUrlHint?: string,
+  allowNetwork = true
 ): Promise<Record<string, unknown> | null> {
   const cached = cache.bloggers.get(userId)
   if (cached && Object.keys(cached).length > 0) return cached
@@ -321,19 +349,29 @@ async function resolveRawBlogger(
   const pathInfo = normalizeXhsIdFromUrl(location.href)
   if (pathInfo.kind === "creator" && pathInfo.id === userId) {
     const pageData = (state?.user as Record<string, unknown> | undefined)?.userPageData
-    if (pageData && typeof pageData === "object" && Object.keys(pageData).length > 0) {
+    if (
+      pageData &&
+      typeof pageData === "object" &&
+      Object.keys(pageData).length > 0 &&
+      isCreatorStateMatching(pageData as Record<string, unknown>, userId)
+    ) {
       cache.bloggers.set(userId, pageData as Record<string, unknown>)
       return pageData as Record<string, unknown>
     }
   }
 
-  const apiData = await fetchSignedWebApi(
-    `/api/sns/web/v1/user/otherinfo?target_user_id=${encodeURIComponent(userId)}`,
-    "GET"
-  )
-  if (apiData && (apiData.basic_info || apiData.basicInfo || apiData.interactions)) {
-    cache.bloggers.set(userId, apiData)
-    return apiData
+  if (!allowNetwork) return null
+
+  if (hasXhsSigning()) {
+    const apiData = await fetchSignedWebApi(
+      `/api/sns/web/v1/user/otherinfo?target_user_id=${encodeURIComponent(userId)}`,
+      "GET"
+    )
+    if (apiData && (apiData.basic_info || apiData.basicInfo || apiData.interactions)) {
+      cache.bloggers.set(userId, apiData)
+      return apiData
+    }
+    return null
   }
 
   const targetUrl = profileUrlHint || `${location.origin}/user/profile/${userId}`
@@ -383,21 +421,35 @@ function scrapeFallbackNoteFromDom(noteId: string): Record<string, unknown> | nu
   }
 }
 
-function scrapeFallbackBloggerFromDom(userId: string): Record<string, unknown> | null {
+function scrapeFallbackBloggerFromDom(_userId: string): Record<string, unknown> | null {
   const root = document.querySelector("#userPageContainer")
   if (!root) return null
   const nickname = (root.querySelector(".user-name, .name")?.textContent || "").trim()
   const redText = (root.querySelector(".user-redId")?.textContent || "").replace(/^小红书号[:：\s]*/, "").trim()
   const ipText = (root.querySelector(".user-IP")?.textContent || "").replace(/^IP属地[:：\s]*/, "").trim()
   const desc = (root.querySelector(".user-desc")?.textContent || "").trim()
+  const avatar = (root.querySelector(".avatar img, .user-avatar img") as HTMLImageElement | null)?.src || ""
   if (!nickname && !redText) return null
+
+  const interactions: Array<{ type: string; count: string }> = []
+  root.querySelectorAll(".user-interactions > div").forEach((box) => {
+    const count = (box.querySelector(".count")?.textContent || "").trim()
+    const label = (box.querySelector(".shows")?.textContent || box.textContent || "").trim()
+    if (!count) return
+    if (label.includes("关注")) interactions.push({ type: "follows", count })
+    else if (label.includes("粉丝")) interactions.push({ type: "fans", count })
+    else if (label.includes("获赞") || label.includes("收藏")) interactions.push({ type: "interaction", count })
+  })
+
   return {
     basic_info: {
       nickname,
       red_id: redText,
       ip_location: ipText,
-      desc
-    }
+      desc,
+      ...(avatar.startsWith("http") ? { images: avatar } : {})
+    },
+    ...(interactions.length ? { interactions } : {})
   }
 }
 
@@ -405,7 +457,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
   if (action === "INSPECT_CURRENT_PAGE") {
     const info = normalizeXhsIdFromUrl(location.href)
     if (info.kind === "note") {
-      const rawNote = (await resolveRawNote(info.id)) || scrapeFallbackNoteFromDom(info.id)
+      const rawNote = (await resolveRawNote(info.id, false)) || scrapeFallbackNoteFromDom(info.id)
       if (!rawNote) {
         return {
           kind: "note",
@@ -433,7 +485,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
       }
     }
     if (info.kind === "creator") {
-      const rawBlogger = (await resolveRawBlogger(info.id, location.href)) || scrapeFallbackBloggerFromDom(info.id)
+      const rawBlogger = (await resolveRawBlogger(info.id, location.href, false)) || scrapeFallbackBloggerFromDom(info.id)
       if (!rawBlogger) {
         return {
           kind: "creator",
@@ -472,12 +524,12 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
   if (action === "EXTRACT_NOTE") {
     const noteId = String(payload.noteId || normalizeXhsIdFromUrl(location.href).id || "").trim()
     if (!noteId) throw new Error("未识别到当前小红书笔记 ID")
-    const rawNote = (await resolveRawNote(noteId)) || scrapeFallbackNoteFromDom(noteId)
+    const rawNote = (await resolveRawNote(noteId, true)) || scrapeFallbackNoteFromDom(noteId)
     if (!rawNote) {
       throw new Error(isGuestSession() ? "请先登录小红书账号后再采集" : "未获取到笔记数据，请刷新页面后重试")
     }
     let rawBlogger: Record<string, unknown> | null = null
-    if (payload.includeBlogger !== false) {
+    if (payload.includeBlogger === true) {
       const normalized = normalizeKeysToSnakeCase(rawNote) as Record<string, unknown>
       const userObj = (normalized.user || {}) as Record<string, unknown>
       const uid = String(userObj.user_id || "").trim()
@@ -486,7 +538,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
         const hint = token
           ? `${location.origin}/user/profile/${uid}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_note`
           : `${location.origin}/user/profile/${uid}`
-        rawBlogger = await resolveRawBlogger(uid, hint)
+        rawBlogger = await resolveRawBlogger(uid, hint, true)
       }
     }
     return extractNoteRecord({
@@ -501,7 +553,7 @@ async function handleBridgeCommand(action: string, payload: Record<string, unkno
   if (action === "EXTRACT_CREATOR") {
     const userId = String(payload.userId || normalizeXhsIdFromUrl(location.href).id || "").trim()
     if (!userId) throw new Error("未识别到当前博主 ID")
-    const rawBlogger = (await resolveRawBlogger(userId, location.href)) || scrapeFallbackBloggerFromDom(userId)
+    const rawBlogger = (await resolveRawBlogger(userId, location.href, true)) || scrapeFallbackBloggerFromDom(userId)
     if (!rawBlogger) {
       throw new Error(isGuestSession() ? "请先登录小红书账号后再采集" : "未获取到博主数据，请刷新页面后重试")
     }
@@ -546,7 +598,13 @@ function installNavigationHooks(): void {
 installNetworkHooks()
 installNavigationHooks()
 
-window.addEventListener("message", (event: MessageEvent) => {
+const BRIDGE_MSG_KEY = "__redclipperMessageHandler"
+const prevBridgeHandler = getWin()[BRIDGE_MSG_KEY] as ((event: MessageEvent) => void) | undefined
+if (prevBridgeHandler) {
+  window.removeEventListener("message", prevBridgeHandler)
+}
+
+const bridgeMessageHandler = (event: MessageEvent) => {
   if (event.source !== window || event.origin !== location.origin) return
   const msg = event.data as Record<string, unknown> | null
   if (!msg || msg.channel !== CHANNEL || msg.direction !== "to-main") return
@@ -573,4 +631,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         location.origin
       )
     })
-})
+}
+
+getWin()[BRIDGE_MSG_KEY] = bridgeMessageHandler
+window.addEventListener("message", bridgeMessageHandler)

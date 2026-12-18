@@ -340,6 +340,7 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(ping["data"]["config"]["data_dir"], str(self.data_dir.resolve()))
         self.assertEqual(ping["data"]["host_version"], self.rc.HOST_VERSION)
         self.assertEqual(ping["data"]["disk_version"], self.rc.HOST_VERSION)
+        self.assertFalse(ping["data"]["config"]["preferences"]["autoFetchBloggerForNote"])
 
     def test_apply_zip_update_verifies_sha256_and_rolls_back_on_mismatch(self) -> None:
         inst = self.root / "ext_install"

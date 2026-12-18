@@ -6,6 +6,7 @@ describe("content & main-bridge integration on XHS DOM", () => {
   beforeEach(() => {
     vi.resetModules()
     document.body.innerHTML = ""
+    delete (window as unknown as Record<string, unknown>).__INITIAL_STATE__
   })
 
   it("extracts full note data from __INITIAL_STATE__ through main-bridge postMessage", async () => {
@@ -157,5 +158,71 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(copyMenu?.classList.contains("open")).toBe(true)
     menuBtn?.click()
     expect(copyMenu?.classList.contains("open")).toBe(false)
+  })
+
+  it("avoids unnecessary XHS API calls on inspect and note extraction", async () => {
+    const fetchSpy = vi.fn(async () => new Response("{}", { status: 406 }))
+    vi.stubGlobal("fetch", fetchSpy)
+    const win = window as unknown as Record<string, unknown>
+    win.__redclipperHooked = true
+    win.__redclipperNavHooked = true
+    win.mnsv2 = () => "sig_test"
+
+    // Note present in __INITIAL_STATE__ (even without image_list) -> 0 network calls
+    win.__INITIAL_STATE__ = {
+      note: {
+        noteDetailMap: {
+          "6a9d6e5700000000250376f0": {
+            note: {
+              note_id: "6a9d6e5700000000250376f0",
+              type: "normal",
+              title: "纯文字不发多余请求",
+              desc: "正文",
+              user: { user_id: "5e539a000000000001008331", nickname: "测试作者" }
+            }
+          }
+        }
+      }
+    }
+    history.pushState({}, "", "/explore/6a9d6e5700000000250376f0?xsec_token=t1")
+    await import("../src/injected/main-bridge")
+
+    const sendBridge = (action: string, payload: Record<string, unknown> = {}) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const rid = `${action}-${Math.random()}`
+        const handler = (event: MessageEvent) => {
+          const d = event.data as Record<string, unknown> | null
+          if (d && d.channel === "REDCLIPPER_BRIDGE_V1" && d.direction === "to-isolated" && d.requestId === rid) {
+            window.removeEventListener("message", handler)
+            resolve(d)
+          }
+        }
+        window.addEventListener("message", handler)
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { channel: "REDCLIPPER_BRIDGE_V1", direction: "to-main", requestId: rid, action, payload },
+            origin: window.location.origin,
+            source: window
+          })
+        )
+      })
+
+    const noteRes = await sendBridge("EXTRACT_NOTE", {})
+    expect(noteRes.ok).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(0)
+
+    // Missing state: INSPECT_CURRENT_PAGE makes 0 requests; EXTRACT_NOTE tries at most 1 fallback then DOM
+    win.__INITIAL_STATE__ = {}
+    document.body.innerHTML = `<div id="noteContainer"><div id="detail-title">DOM兜底标题</div></div>`
+    const inspectRes = await sendBridge("INSPECT_CURRENT_PAGE", {})
+    expect(inspectRes.ok).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(0)
+
+    const domFallbackRes = await sendBridge("EXTRACT_NOTE", {})
+    expect(domFallbackRes.ok).toBe(true)
+    expect((domFallbackRes.data as Record<string, unknown>).title).toBe("DOM兜底标题")
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    vi.unstubAllGlobals()
   })
 })
