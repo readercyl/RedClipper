@@ -162,9 +162,12 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(noteHost).not.toBeNull()
     expect(noteHost?.parentElement).toBe(document.body)
     expect(noteHost?.shadowRoot?.querySelector(".rc-wrap.floating")).not.toBeNull()
-    expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("top: 12px; right: 20px;")
-    expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("top: calc(100% + 6px); bottom: auto;")
-    expect(noteHost?.shadowRoot?.querySelector("style")?.textContent).toContain("flex-wrap: nowrap;")
+    const shadowStyle = noteHost?.shadowRoot?.querySelector("style")?.textContent || ""
+    expect(shadowStyle).toContain("top: 12px; right: 20px;")
+    expect(shadowStyle).toContain("top: calc(100% + 6px); bottom: auto;")
+    expect(shadowStyle).toContain("flex-wrap: nowrap;")
+    expect(shadowStyle).toContain("border-radius: 12px;")
+    expect(shadowStyle).not.toContain("border-radius: 999px;")
 
     // Scope dropdown and copy dropdown close on blank clicks and toggle mutually
     const scopeBtn = noteHost?.shadowRoot?.querySelector("#rc-scope-btn") as HTMLButtonElement | null
