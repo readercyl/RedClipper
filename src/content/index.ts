@@ -203,6 +203,7 @@ async function executeCopyAction(params: {
 
 const SHADOW_CSS = `
   :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+  [hidden] { display: none !important; }
   .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 12px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
   .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(23,24,28,0.11), 0 1px 3px rgba(23,24,28,0.05); }
   .rc-wrap.collapsed { padding: 6px 10px; border-radius: 10px; cursor: pointer; }
@@ -259,7 +260,10 @@ const SHADOW_CSS = `
 `
 
 function shortScopeLabel(scope: string): string {
-  return scope === "auto" ? "自动" : scope.replace(/^青城\s*/, "") || scope
+  if (scope === "auto") return "自动"
+  const clean = scope.trim()
+  if (!clean) return "默认"
+  return clean.length > 7 ? `${clean.slice(0, 6)}…` : clean
 }
 
 function isEventInside(event: Event, targets: Array<EventTarget | null>): boolean {
@@ -283,7 +287,7 @@ class ActionBarManager {
   private hostEl: HTMLElement | null = null
   private shadow: ShadowRoot | null = null
   private selectedScope: AccountScopeChoice = "auto"
-  private availableScopes: string[] = ["青城 AI", "青城 AIGC"]
+  private availableScopes: string[] = ["默认分组"]
   private scopeManual = false
   private existsInLib = false
   private dockOpen = false
@@ -362,8 +366,16 @@ class ActionBarManager {
 
   private renderScopeButtons(): void {
     if (!this.shadow) return
+    const wrap = this.shadow.querySelector(".rc-scope-wrap") as HTMLElement | null
+    const multiScope = this.availableScopes.length > 1
+    if (wrap) wrap.hidden = !multiScope
     const menu = this.shadow.querySelector("#rc-scope-menu") as HTMLElement | null
     if (!menu) return
+    if (!multiScope) {
+      menu.classList.remove("open")
+      menu.innerHTML = ""
+      return
+    }
     menu.innerHTML = [
       `<button type="button" data-scope="auto" class="${this.selectedScope === "auto" ? "active" : ""}">自动判断</button>`,
       ...this.availableScopes.map(
@@ -477,7 +489,7 @@ class ActionBarManager {
           const total = (bridgeRes.data.notesCount ?? 0) + (bridgeRes.data.creatorsCount ?? 0)
           sub.className = "rc-dock-sub ok"
           sub.textContent =
-            bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连目录 · ${total} 条`
+            bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连本地库 · ${total} 条`
         }
         if (recentBox) {
           const items = (bridgeRes.data.recent || []).slice(0, 3) as RecentClipItem[]
@@ -698,8 +710,8 @@ class ActionBarManager {
           <span class="rc-dot"></span>
           <span class="rc-title">${badgeLabel}</span>
           <span class="rc-lib" id="rc-lib-badge" hidden></span>
-          <div class="rc-scope-wrap">
-            <button type="button" class="rc-scope-btn" id="rc-scope-btn" title="选择归属账号" aria-label="归属账号">
+          <div class="rc-scope-wrap" hidden>
+            <button type="button" class="rc-scope-btn" id="rc-scope-btn" title="选择归属分组" aria-label="归属分组">
               <span id="rc-scope-label">${shortScopeLabel(this.selectedScope)}</span>
               ${iconChevronDown(11)}
             </button>

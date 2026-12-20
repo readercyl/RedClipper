@@ -14,17 +14,28 @@ import type {
 } from "../shared/types"
 import { checkGitHubUpdate } from "../shared/updater"
 
-export const NATIVE_HOST_NAME = "com.qingcheng.redclipper"
+export const NATIVE_HOST_NAME = "com.redclipper.host"
+const LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 const UPDATE_ALARM_NAME = "redclipper-update-check"
 const STORAGE_RECENT_KEY = "redclipper_recent_clips"
 const STORAGE_SYNC_KEY = "redclipper_last_sync"
 const STORAGE_UPDATE_KEY = "redclipper_latest_update"
 const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
+const STORAGE_GITHUB_REPO_KEY = "redclipper_github_repo"
 const NATIVE_PORT_IDLE_MS = 25000
 const NATIVE_REQ_TIMEOUT_MS = 15000
 
+async function getConfiguredGithubRepo(): Promise<string | undefined> {
+  const stored = await chrome.storage.local.get(STORAGE_GITHUB_REPO_KEY)
+  const repo = typeof stored[STORAGE_GITHUB_REPO_KEY] === "string" ? stored[STORAGE_GITHUB_REPO_KEY].trim() : ""
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : undefined
+}
+
 async function syncPreferencesFromBridge(cfg?: BridgeConfig): Promise<void> {
   if (!cfg) return
+  if (cfg.github_repo && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cfg.github_repo.trim())) {
+    await chrome.storage.local.set({ [STORAGE_GITHUB_REPO_KEY]: cfg.github_repo.trim() })
+  }
   const prefs = await loadPreferences()
   const next = applyBridgeConfigToPreferences(prefs, cfg)
   if (JSON.stringify(prefs) !== JSON.stringify(next)) {
@@ -39,6 +50,8 @@ interface PendingPortCall {
 
 class NativePortClient {
   private port: chrome.runtime.Port | null = null
+  private activeHostName = NATIVE_HOST_NAME
+  private receivedAnyMessage = false
   private pending = new Map<string, PendingPortCall>()
   private fifo: string[] = []
   private seq = 0
@@ -76,10 +89,12 @@ class NativePortClient {
     }
   }
 
-  private ensurePort(): chrome.runtime.Port {
+  private ensurePort(hostName = this.activeHostName): chrome.runtime.Port {
     if (this.port) return this.port
-    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME)
+    this.receivedAnyMessage = false
+    const port = chrome.runtime.connectNative(hostName)
     port.onMessage.addListener((raw: unknown) => {
+      this.receivedAnyMessage = true
       this.bumpIdle()
       if (!raw || typeof raw !== "object") return
       const resp = raw as Record<string, unknown>
@@ -94,12 +109,36 @@ class NativePortClient {
       call.resolve(resp as unknown as BridgeResponse<unknown>)
     })
     port.onDisconnect.addListener(() => {
-      const errMsg = chrome.runtime.lastError?.message
+      const errMsg = chrome.runtime.lastError?.message || ""
+      if (
+        !this.receivedAnyMessage &&
+        hostName === NATIVE_HOST_NAME &&
+        /not found/i.test(errMsg) &&
+        this.pending.size > 0
+      ) {
+        this.activeHostName = LEGACY_NATIVE_HOST_NAME
+        this.port = null
+        try {
+          const fallbackPort = this.ensurePort(LEGACY_NATIVE_HOST_NAME)
+          const pendingIds = [...this.fifo]
+          // Re-send already queued calls via legacy alias without failing the caller.
+          for (const pid of pendingIds) {
+            const payload = this.pendingPayloadMap.get(pid)
+            if (payload) fallbackPort.postMessage(payload)
+          }
+          return
+        } catch {
+          // Fall through to disconnect if legacy alias also fails
+        }
+      }
+      this.pendingPayloadMap.clear()
       this.disconnect(errMsg)
     })
     this.port = port
     return port
   }
+
+  private pendingPayloadMap = new Map<string, { id: string; action: string; payload: Record<string, unknown> }>()
 
   public call<T>(action: string, payload: Record<string, unknown>): Promise<BridgeResponse<T>> {
     if (typeof chrome.runtime.connectNative !== "function") {
@@ -109,20 +148,27 @@ class NativePortClient {
       try {
         const port = this.ensurePort()
         const id = `rc-${++this.seq}`
+        const reqBody = { id, action, payload }
         const timer = setTimeout(() => {
           this.pending.delete(id)
+          this.pendingPayloadMap.delete(id)
           const idx = this.fifo.indexOf(id)
           if (idx >= 0) this.fifo.splice(idx, 1)
           resolve({ ok: false, error: "本机服务响应超时" })
         }, NATIVE_REQ_TIMEOUT_MS)
+        this.pendingPayloadMap.set(id, reqBody)
         this.pending.set(id, {
-          resolve: (res) => resolve(res as BridgeResponse<T>),
+          resolve: (res) => {
+            this.pendingPayloadMap.delete(id)
+            resolve(res as BridgeResponse<T>)
+          },
           timer
         })
         this.fifo.push(id)
         this.bumpIdle()
-        port.postMessage({ id, action, payload })
+        port.postMessage(reqBody)
       } catch (err) {
+        this.pendingPayloadMap.clear()
         this.disconnect()
         resolve({
           ok: false,
@@ -136,12 +182,20 @@ class NativePortClient {
 
 const nativeClient = new NativePortClient()
 
-function sendNativeOneShot<T>(action: string, payload: Record<string, unknown> = {}): Promise<BridgeResponse<T>> {
+function sendNativeOneShot<T>(
+  action: string,
+  payload: Record<string, unknown> = {},
+  hostName = NATIVE_HOST_NAME
+): Promise<BridgeResponse<T>> {
   return new Promise((resolve) => {
     try {
-      chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, { action, payload }, (resp: unknown) => {
+      chrome.runtime.sendNativeMessage(hostName, { action, payload }, (resp: unknown) => {
         const lastErr = chrome.runtime.lastError
         if (lastErr) {
+          if (hostName === NATIVE_HOST_NAME && /not found/i.test(lastErr.message || "")) {
+            void sendNativeOneShot<T>(action, payload, LEGACY_NATIVE_HOST_NAME).then(resolve)
+            return
+          }
           resolve({
             ok: false,
             error: lastErr.message || "未连接到本机服务",
@@ -221,7 +275,8 @@ async function appendRecentClip(item: RecentClipItem): Promise<RecentClipItem[]>
 async function runPeriodicUpdateCheck(): Promise<UpdateInfo | undefined> {
   const manifest = chrome.runtime.getManifest()
   try {
-    const update = await checkGitHubUpdate(manifest.version)
+    const repo = await getConfiguredGithubRepo()
+    const update = await checkGitHubUpdate(manifest.version, fetch, repo)
     if (update) {
       await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: update })
       await chrome.action.setBadgeText({ text: "NEW" })
@@ -393,7 +448,8 @@ chrome.runtime.onMessage.addListener(
             return
           }
           case "CHECK_UPDATE": {
-            const update = await checkGitHubUpdate(message.currentVersion)
+            const repo = await getConfiguredGithubRepo()
+            const update = await checkGitHubUpdate(message.currentVersion, fetch, repo)
             if (update) {
               await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: update })
               await chrome.action.setBadgeText({ text: "NEW" })

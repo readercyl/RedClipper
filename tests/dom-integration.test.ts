@@ -105,8 +105,8 @@ describe("content & main-bridge integration on XHS DOM", () => {
               ok: true,
               data: {
                 connected: true,
-                mode: "workbench",
-                availableScopes: ["青城 AI", "青城 AIGC"],
+                mode: "folder",
+                availableScopes: ["主号", "副号"],
                 notesCount: 10,
                 creatorsCount: 2,
                 recent: []
@@ -168,6 +168,9 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect(shadowStyle).toContain("flex-wrap: nowrap;")
     expect(shadowStyle).toContain("border-radius: 12px;")
     expect(shadowStyle).not.toContain("border-radius: 999px;")
+
+    // Note page hides scope selector when only 1 default scope is active
+    expect((noteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(false)
 
     // Scope dropdown and copy dropdown close on blank clicks and toggle mutually
     const scopeBtn = noteHost?.shadowRoot?.querySelector("#rc-scope-btn") as HTMLButtonElement | null
@@ -260,7 +263,7 @@ describe("content & main-bridge integration on XHS DOM", () => {
     vi.unstubAllGlobals()
   })
 
-  it("sanitizes unsafe recent URLs and escapes HTML quotes in dock UI", async () => {
+  it("hides scope switcher on single default scope and sanitizes recent dock URLs", async () => {
     history.pushState({}, "", "/explore")
     ;(globalThis as unknown as Record<string, unknown>).chrome = {
       storage: {
@@ -276,8 +279,8 @@ describe("content & main-bridge integration on XHS DOM", () => {
               ok: true,
               data: {
                 connected: true,
-                mode: "workbench",
-                availableScopes: ["青城 AI"],
+                mode: "folder",
+                availableScopes: ["默认分组"],
                 notesCount: 2,
                 creatorsCount: 1,
                 recent: [
@@ -285,14 +288,14 @@ describe("content & main-bridge integration on XHS DOM", () => {
                     kind: "note",
                     id: "n1",
                     title: '恶意"标题<img src=x onerror=alert(1)>',
-                    accountScope: "青城 AI",
+                    accountScope: "默认分组",
                     url: "javascript:alert(1)"
                   },
                   {
                     kind: "note",
                     id: "n2",
                     title: "正常笔记",
-                    accountScope: "青城 AI",
+                    accountScope: "默认分组",
                     url: "https://www.xiaohongshu.com/explore/abc"
                   }
                 ]
@@ -310,6 +313,7 @@ describe("content & main-bridge integration on XHS DOM", () => {
     await new Promise((r) => setTimeout(r, 80))
 
     const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
+    expect(dockHost?.shadowRoot?.querySelector("#rc-dock-sub")?.textContent).toContain("已连本地库")
     const recentBox = dockHost?.shadowRoot?.querySelector("#rc-dock-recent")
     expect(recentBox).not.toBeNull()
     expect(recentBox?.querySelector("img")).toBeNull()
@@ -318,5 +322,11 @@ describe("content & main-bridge integration on XHS DOM", () => {
     const safeLink = recentBox?.querySelector("a.rc-dock-item") as HTMLAnchorElement | null
     expect(safeLink?.getAttribute("href")).toBe("https://www.xiaohongshu.com/explore/abc")
     expect(safeLink?.getAttribute("rel")).toContain("noopener")
+
+    document.body.innerHTML = `<div id="noteContainer"><div class="note-content">单分组</div></div>`
+    history.pushState({}, "", "/explore/6a9d6e5700000000250376f2")
+    await new Promise((r) => setTimeout(r, 120))
+    const singleNoteHost = document.querySelector('[data-redclipper-bar="note"]')
+    expect((singleNoteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(true)
   })
 })

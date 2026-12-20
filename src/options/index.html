@@ -22,7 +22,7 @@
         <div>
           <p class="eyebrow">RedClipper</p>
           <h1>小红书对标采集</h1>
-          <p class="tagline">把刷到的笔记和博主一键收进本地对标库，也支持快速复制发给团队或粘贴到表格。</p>
+          <p class="tagline">把刷到的笔记和博主一键收进本地目录，也可直接配合你自己的 AI 智能体读取与分析。</p>
         </div>
         <div class="rail-meta">
           <span>浏览器扩展</span>
@@ -33,12 +33,12 @@
       <main>
         <header class="intro">
           <h2>扩展设置</h2>
-          <p>调整数据保存位置、默认复制内容，以及检查扩展是否有新版本。</p>
+          <p>调整保存位置与分库标签、复制导出格式，以及一键获取给 AI 智能体使用的接入提示词。</p>
         </header>
 
         <section class="card" aria-labelledby="bridge-title">
           <div class="section-heading">
-            <div><span class="number">01</span><h3 id="bridge-title">保存位置与默认账号</h3></div>
+            <div><span class="number">01</span><h3 id="bridge-title">保存位置与分库标签</h3></div>
             <span id="bridge-badge" class="quiet">检测中…</span>
           </div>
 
@@ -54,21 +54,26 @@
             <div class="two-col">
               <label>
                 <span>数据保存文件夹</span>
-                <input id="data-dir" type="text" placeholder="选择本地保存目录" />
+                <input id="data-dir" type="text" placeholder="例如 ~/RedClipperData" />
               </label>
 
               <label>
-                <span>默认归属账号</span>
+                <span>默认写入分组</span>
                 <select id="default-scope">
                   <option value="auto">自动判断（推荐）</option>
-                  <option value="青城 AI">青城 AI</option>
-                  <option value="青城 AIGC">青城 AIGC</option>
+                  <option value="默认分组">默认分组</option>
                 </select>
               </label>
             </div>
 
+            <label>
+              <span>自定义分库标签（选填，多个用逗号隔开）</span>
+              <input id="custom-scopes" type="text" placeholder="留空使用「默认分组」，例如：主号, 副号, 灵感库" />
+              <span id="scope-mode-hint" class="field-hint" hidden></span>
+            </label>
+
             <details class="advanced-fold">
-              <summary>高级路径设置（一般不用修改）</summary>
+              <summary>高级路径与仓库设置（一般不用修改）</summary>
               <div class="advanced-body">
                 <label>
                   <span>扩展加载目录（供在线自动覆写升级使用）</span>
@@ -78,6 +83,11 @@
                 <label>
                   <span>原始备份目录（留空则自动放在保存文件夹旁）</span>
                   <input id="raw-dir" type="text" placeholder="可选，留空自动" />
+                </label>
+
+                <label>
+                  <span>更新仓库（GitHub 二开可改为自己的 owner/repo）</span>
+                  <input id="github-repo" type="text" placeholder="readercyl/RedClipper" />
                 </label>
 
                 <label class="toggle-line">
@@ -159,9 +169,55 @@
           </div>
         </section>
 
+        <section class="card" aria-labelledby="agent-title">
+          <div class="section-heading">
+            <div><span class="number">03</span><h3 id="agent-title">接入你的 AI / 智能体</h3></div>
+            <span class="tag-pill">分享给他人 · 通用对接</span>
+          </div>
+          <p class="agent-intro">
+            把下面对应场景的提示词（已自动填入当前保存目录与分库标签）复制发给你的 AI（如 Claude Code、Cursor、Codex、Antigravity、ChatGPT 等），它就能直接帮你配环境或读写对标库。
+          </p>
+
+          <div class="field-tabs agent-tabs">
+            <button type="button" class="tab-btn agent-tab-btn active" data-atab="library">读取与分析对标库</button>
+            <button type="button" class="tab-btn agent-tab-btn" data-atab="setup">首次安装与配目录</button>
+            <button type="button" class="tab-btn agent-tab-btn" data-atab="clipboard">网页 AI 纯粘贴模式</button>
+          </div>
+
+          <textarea
+            id="agent-prompt-preview"
+            class="prompt-preview"
+            readonly
+            rows="9"
+            aria-label="可复制的智能体接入提示词"
+          ></textarea>
+
+          <div class="button-row">
+            <button id="copy-agent-prompt" class="button primary" type="button">一键复制提示词</button>
+            <button id="copy-agent-skill" class="button" type="button">复制通用 Skill (SKILL.md)</button>
+            <button id="copy-cli-install" class="button" type="button">复制本机安装命令</button>
+            <span id="agent-status" class="inline-status" role="status"></span>
+          </div>
+
+          <div class="channel-grid">
+            <div class="channel-item">
+              <div class="channel-title">渠道 1 · 命令行 CLI</div>
+              <p class="channel-desc"><code>redclipper status / list / get --json</code>，适合本地 Agent 直接调用。</p>
+            </div>
+            <div class="channel-item">
+              <div class="channel-title">渠道 2 · 通用 Agent Skill</div>
+              <p class="channel-desc">执行 <code>redclipper skill</code> 或复制上方 Skill 粘贴到任意智能体。</p>
+            </div>
+            <div class="channel-item">
+              <div class="channel-title">渠道 3 · 本地 JSON 文件</div>
+              <p class="channel-desc">直接读取保存目录下的 <code>cases.json</code>（笔记）与 <code>creators.json</code>（博主）。</p>
+            </div>
+          </div>
+        </section>
+
         <section class="card update-card" aria-labelledby="update-title">
           <div class="section-heading">
-            <div><span class="number">03</span><h3 id="update-title">检查与更新版本</h3></div>
+            <div><span class="number">04</span><h3 id="update-title">检查与更新版本</h3></div>
             <span class="version-pill">v<b id="current-version">0.2.0</b></span>
           </div>
           <p class="update-copy" id="install-dir-line">点击下方按钮检查更新；发现新版本后可一键升级并重载扩展。</p>

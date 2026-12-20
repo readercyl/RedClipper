@@ -32,15 +32,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 HOST_VERSION = "0.2.0"
-NATIVE_HOST_NAME = "com.qingcheng.redclipper"
+NATIVE_HOST_NAME = "com.redclipper.host"
+LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
 DEFAULT_GITHUB_REPO = "readercyl/RedClipper"
 
 CONFIG_DIR = Path(os.environ.get("REDCLIPPER_CONFIG_DIR", str(Path.home() / ".config" / "redclipper"))).expanduser()
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
-VALID_SCOPES = ("青城 AI", "青城 AIGC")
-ALLOWED_SCOPE_CHOICES = ("auto", "青城 AI", "青城 AIGC")
+DEFAULT_PUBLIC_SCOPES = ("默认分组",)
 MAX_NATIVE_MESSAGE_BYTES = 16 * 1024 * 1024
 
 AIGC_KEYWORDS = (
@@ -180,7 +180,7 @@ def _merge_preferences(base: Any, patch: Any) -> Dict[str, Any]:
 
 
 def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None) -> List[str]:
-    found: List[str] = []
+    wb_scopes: List[str] = []
     cfg_file = data_dir / "config.json"
     if cfg_file.is_file():
         try:
@@ -189,11 +189,11 @@ def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None
             if isinstance(raw_scopes, list):
                 for item in raw_scopes:
                     name = str(item or "").strip()
-                    if name and name not in found:
-                        found.append(name)
+                    if name and name not in wb_scopes:
+                        wb_scopes.append(name)
         except Exception:
             pass
-    if not found:
+    if not wb_scopes:
         store_py = data_dir.parent / "app" / "store.py"
         if store_py.is_file():
             try:
@@ -203,16 +203,25 @@ def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None
                     if isinstance(parsed, (list, tuple)):
                         for item in parsed:
                             name = str(item or "").strip()
-                            if name and name not in found:
-                                found.append(name)
+                            if name and name not in wb_scopes:
+                                wb_scopes.append(name)
             except Exception:
                 pass
+    custom: List[str] = []
     if cfg and isinstance(cfg.get("available_scopes"), list):
         for s in cfg["available_scopes"]:
             v = str(s or "").strip()
-            if v and v not in found:
-                found.append(v)
-    return found or list(VALID_SCOPES)
+            if v and v not in custom:
+                custom.append(v)
+    if wb_scopes:
+        merged = list(wb_scopes)
+        for v in custom:
+            if v not in merged:
+                merged.append(v)
+        return merged
+    if custom:
+        return custom
+    return list(DEFAULT_PUBLIC_SCOPES)
 
 
 def detect_browser_extension_dirs() -> List[Dict[str, str]]:
@@ -301,6 +310,21 @@ def load_config() -> Dict[str, Any]:
     return cfg
 
 
+def _parse_scope_list(raw: Any) -> List[str]:
+    if isinstance(raw, str):
+        parts = re.split(r"[,，\n]+", raw)
+    elif isinstance(raw, (list, tuple)):
+        parts = [str(x or "") for x in raw]
+    else:
+        return []
+    out: List[str] = []
+    for item in parts:
+        v = item.strip()[:40]
+        if v and v.lower() not in ("auto", "自动") and v not in out:
+            out.append(v)
+    return out[:12]
+
+
 def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
     cfg = load_config()
     for key in ("data_dir", "raw_dir", "install_dir", "github_repo"):
@@ -308,19 +332,26 @@ def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
             val = str(patch[key]).strip()
             if key in ("data_dir", "raw_dir", "install_dir") and val:
                 val = str(Path(val).expanduser().resolve())
-            if key == "github_repo" and val and not GITHUB_REPO_RE.fullmatch(val):
-                raise ValueError(f"无效的 GitHub 仓库格式: {val}")
+            if key == "github_repo":
+                if val and not GITHUB_REPO_RE.fullmatch(val):
+                    raise ValueError(f"无效的 GitHub 仓库格式: {val}")
+                val = val or DEFAULT_GITHUB_REPO
             cfg[key] = val
     if "save_raw" in patch and patch["save_raw"] is not None:
         cfg["save_raw"] = bool(patch["save_raw"])
-    if "available_scopes" in patch and isinstance(patch["available_scopes"], list):
-        cfg["available_scopes"] = [str(x).strip() for x in patch["available_scopes"] if str(x).strip()]
+    if "available_scopes" in patch and patch["available_scopes"] is not None:
+        parsed_scopes = _parse_scope_list(patch["available_scopes"])
+        if parsed_scopes:
+            cfg["available_scopes"] = parsed_scopes
+        else:
+            cfg.pop("available_scopes", None)
     if "preferences" in patch and isinstance(patch["preferences"], dict):
         cfg["preferences"] = _merge_preferences(cfg.get("preferences"), patch["preferences"])
+    scopes = detect_available_scopes(Path(cfg["data_dir"]).expanduser().resolve(), cfg)
     if "default_scope" in patch and patch["default_scope"] is not None:
-        scopes = detect_available_scopes(Path(cfg["data_dir"]).expanduser().resolve(), cfg)
-        sc = normalize_scope_choice(str(patch["default_scope"]), scopes)
-        cfg["default_scope"] = sc
+        cfg["default_scope"] = normalize_scope_choice(str(patch["default_scope"]), scopes)
+    elif cfg.get("default_scope") not in ("auto", *scopes):
+        cfg["default_scope"] = "auto"
     if not cfg["data_dir"]:
         raise ValueError("data_dir 不能为空")
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -334,15 +365,15 @@ def normalize_scope_choice(raw: str, available_scopes: Optional[List[str]] = Non
     s = str(raw or "").strip()
     if s.lower() in ("", "auto", "自动"):
         return "auto"
-    if s.lower() in ("ai", "青城 ai", "青城ai"):
+    scopes = available_scopes or list(DEFAULT_PUBLIC_SCOPES)
+    if s.lower() == "ai" and "青城 AI" in scopes:
         return "青城 AI"
-    if s.lower() in ("aigc", "青城 aigc", "青城aigc"):
+    if s.lower() == "aigc" and "青城 AIGC" in scopes:
         return "青城 AIGC"
-    scopes = available_scopes or list(VALID_SCOPES)
     for cand in scopes:
         if s.lower() == cand.lower():
             return cand
-    raise ValueError(f"归属账号只支持 auto / {' / '.join(scopes)}")
+    raise ValueError(f"分组标签只支持 auto / {' / '.join(scopes)}")
 
 
 def detect_data_mode(data_dir: Path) -> str:
@@ -354,7 +385,7 @@ def detect_data_mode(data_dir: Path) -> str:
                 return "workbench"
         except Exception:
             pass
-    if (data_dir / "cases.json").is_file() and (data_dir / "creators.json").is_file():
+    if (data_dir.parent / "app" / "store.py").is_file():
         return "workbench"
     return "folder"
 
@@ -441,37 +472,49 @@ def normalize_hashtags(raw_tags: Any, content: str = "") -> List[str]:
     return cleaned[:15]
 
 
-def classify_scope_text(text: str, cases: List[Dict[str, Any]], creators: List[Dict[str, Any]], author_hint: str = "") -> str:
+def classify_scope_text(
+    text: str,
+    cases: List[Dict[str, Any]],
+    creators: List[Dict[str, Any]],
+    available_scopes: Optional[List[str]] = None,
+    author_hint: str = "",
+) -> str:
+    scopes = available_scopes or list(DEFAULT_PUBLIC_SCOPES)
+    if len(scopes) == 1:
+        return scopes[0]
     low = text.lower()
     if author_hint:
         norm_author = clean_key(author_hint)
         for cr in creators:
             if clean_key(cr.get("name", "")) == norm_author:
                 sc = cr.get("account_scope")
-                if sc in VALID_SCOPES:
+                if sc in scopes:
                     return sc
 
-    aigc_score = sum(2 for kw in AIGC_KEYWORDS if kw in low)
-    ai_score = sum(2 for kw in AI_TOOL_KEYWORDS if kw in low)
+    scores: Dict[str, int] = {sc: 0 for sc in scopes}
+    if "青城 AIGC" in scopes and "青城 AI" in scopes:
+        scores["青城 AIGC"] += sum(2 for kw in AIGC_KEYWORDS if kw in low)
+        scores["青城 AI"] += sum(2 for kw in AI_TOOL_KEYWORDS if kw in low)
 
     tokens = set(re.findall(r"[a-z0-9]{2,20}|[\u4e00-\u9fff]{2,4}", low))
     if tokens:
         for item in cases[:250]:
             sc = item.get("account_scope")
-            if sc not in VALID_SCOPES:
+            if sc not in scores:
                 continue
             sample = f"{item.get('title', '')} {' '.join(item.get('hashtags') or [])}".lower()
             s_tokens = set(re.findall(r"[a-z0-9]{2,20}|[\u4e00-\u9fff]{2,4}", sample))
             overlap = len(tokens & s_tokens)
             if overlap >= 2:
-                if sc == "青城 AIGC":
-                    aigc_score += overlap
-                else:
-                    ai_score += overlap
+                scores[sc] += overlap
 
-    if aigc_score > ai_score:
-        return "青城 AIGC"
-    return "青城 AI"
+    best_scope = scopes[0]
+    best_score = scores[best_scope]
+    for sc in scopes[1:]:
+        if scores[sc] > best_score:
+            best_score = scores[sc]
+            best_scope = sc
+    return best_scope
 
 
 def _parse_ts_epoch(raw: Any) -> float:
@@ -935,7 +978,10 @@ def normalize_creator_record(
             "id": cid,
             "name": name,
             "account_scope": account_scope,
-            "group": str(old.get("group") or ("AIGC" if account_scope == "青城 AIGC" else "AI 工具 / AI 教程")),
+            "group": str(
+                old.get("group")
+                or ("AIGC" if account_scope == "青城 AIGC" else ("AI 工具 / AI 教程" if account_scope == "青城 AI" else account_scope))
+            ),
             "direction": str(old.get("direction") or ""),
             "learn": str(old.get("learn") or ""),
             "works": list(old.get("works") or []),
@@ -1018,14 +1064,18 @@ def save_note_to_dir(
         existing_idx = next((i for i, x in enumerate(cases) if x.get("id") == probe_key), None)
         existing = cases[existing_idx] if existing_idx is not None else None
 
-        if scope_norm in avail_scopes or scope_norm in VALID_SCOPES:
+        if scope_norm in avail_scopes:
             resolved_scope = scope_norm
-        elif existing and (existing.get("account_scope") in avail_scopes or existing.get("account_scope") in VALID_SCOPES):
+        elif existing and existing.get("account_scope") in avail_scopes:
             resolved_scope = existing["account_scope"]
         else:
             text_blob = f"{record.get('title', '')} {record.get('content', '')} {' '.join(record.get('tag_list') or [])}"
             resolved_scope = classify_scope_text(
-                text_blob, cases, creators, author_hint=str(record.get("user.nickname") or "")
+                text_blob,
+                cases,
+                creators,
+                available_scopes=avail_scopes,
+                author_hint=str(record.get("user.nickname") or ""),
             )
 
         key, entry = normalize_note_record(
@@ -1095,13 +1145,13 @@ def save_creator_to_dir(
                 break
 
         existing = creators[existing_idx] if existing_idx is not None else None
-        if scope_norm in avail_scopes or scope_norm in VALID_SCOPES:
+        if scope_norm in avail_scopes:
             resolved_scope = scope_norm
-        elif existing and (existing.get("account_scope") in avail_scopes or existing.get("account_scope") in VALID_SCOPES):
+        elif existing and existing.get("account_scope") in avail_scopes:
             resolved_scope = existing["account_scope"]
         else:
             text_blob = f"{record.get('nickname', '')} {record.get('desc', '')}"
-            resolved_scope = classify_scope_text(text_blob, cases, creators)
+            resolved_scope = classify_scope_text(text_blob, cases, creators, available_scopes=avail_scopes)
 
         cid, entry = normalize_creator_record(record, account_scope=resolved_scope, existing=existing)
         if existing_idx is not None:
@@ -1423,20 +1473,42 @@ def install_native_host(extension_dir: Optional[str] = None, data_dir: Optional[
             mf_path = nm_dir / f"{NATIVE_HOST_NAME}.json"
             atomic_json(mf_path, host_manifest)
             installed_manifests.append(str(mf_path))
+            legacy_mf_path = nm_dir / f"{LEGACY_NATIVE_HOST_NAME}.json"
+            if legacy_mf_path.exists():
+                atomic_json(legacy_mf_path, {**host_manifest, "name": LEGACY_NATIVE_HOST_NAME})
+                installed_manifests.append(str(legacy_mf_path))
 
     patch: Dict[str, Any] = {"install_dir": str(ext_path)}
     if data_dir:
         patch["data_dir"] = data_dir
     saved_cfg = save_config(patch)
 
+    skill_path = ext_path / "host" / "SKILL.md"
+    if not skill_path.is_file():
+        skill_path = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
+
     return {
         "extension_id": EXTENSION_ID,
         "install_dir": str(ext_path),
         "cli_path": str(cli_bin),
         "wrapper_path": str(wrapper_path),
+        "skill_path": str(skill_path) if skill_path.is_file() else "",
         "manifests": installed_manifests,
         "config": saved_cfg,
     }
+
+
+def read_skill_markdown(cfg: Dict[str, Any]) -> str:
+    candidates: List[Path] = []
+    if cfg.get("install_dir"):
+        candidates.append(Path(str(cfg["install_dir"])).expanduser().resolve() / "host" / "SKILL.md")
+    here = Path(__file__).resolve()
+    candidates.append(here.parent / "SKILL.md")
+    candidates.append(here.parent.parent / "skill" / "SKILL.md")
+    for cand in candidates:
+        if cand.is_file():
+            return cand.read_text(encoding="utf-8")
+    raise FileNotFoundError("未找到配套 SKILL.md 技能文档")
 
 
 def read_native_message() -> Optional[Dict[str, Any]]:
@@ -1623,6 +1695,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_cfg_set.add_argument("--raw-dir")
     p_cfg_set.add_argument("--save-raw", choices=("true", "false"))
     p_cfg_set.add_argument("--default-scope")
+    p_cfg_set.add_argument("--scopes", help="自定义分库标签（英文或中文逗号分隔，留空恢复默认）")
     p_cfg_set.add_argument("--install-dir")
     p_cfg_set.add_argument("--sync-browser-dir", action="store_true")
     p_cfg_set.add_argument("--github-repo")
@@ -1680,6 +1753,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_inst.add_argument("--data-dir")
     p_inst.add_argument("--json", action="store_true")
 
+    p_skill = sub.add_parser("skill", help="输出通用 Agent Skill 文档（供接入任意 AI 智能体）")
+    p_skill.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.cmd == "native-host":
         run_native_host()
@@ -1725,6 +1801,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 patch["save_raw"] = args.save_raw == "true"
             if args.default_scope is not None:
                 patch["default_scope"] = args.default_scope
+            if args.scopes is not None:
+                patch["available_scopes"] = args.scopes
             if args.sync_browser_dir:
                 bdirs = detect_browser_extension_dirs()
                 if not bdirs:
@@ -1869,6 +1947,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.cmd == "install-host":
             res = install_native_host(extension_dir=args.extension_dir, data_dir=args.data_dir)
             print_result(res, args.json)
+            return 0
+
+        if args.cmd == "skill":
+            md = read_skill_markdown(cfg)
+            if args.json:
+                print_result({"markdown": md}, True)
+            else:
+                print(md, end="" if md.endswith("\n") else "\n")
             return 0
 
     except Exception as exc:

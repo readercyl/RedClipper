@@ -18,7 +18,7 @@ const el = <T extends HTMLElement>(sel: string): T => {
 
 let activeTabId: number | undefined
 let selectedScope: AccountScopeChoice = "auto"
-let availableScopes: string[] = ["青城 AI", "青城 AIGC"]
+let availableScopes: string[] = ["默认分组"]
 let scopeManual = false
 let hasExistingScope = false
 
@@ -27,7 +27,9 @@ function escHtml(s: string): string {
 }
 
 function renderScopeSegment(scopes: string[]): void {
-  availableScopes = scopes.length ? scopes : ["青城 AI", "青城 AIGC"]
+  availableScopes = scopes.length ? scopes : ["默认分组"]
+  const row = el("#scope-row")
+  row.hidden = availableScopes.length <= 1
   const seg = el("#scope-seg")
   seg.innerHTML = [
     `<button type="button" data-scope="auto">自动</button>`,
@@ -55,7 +57,8 @@ function setSaveState(exists: boolean, accountScope?: string): void {
   libBadge.hidden = false
   if (exists) {
     libBadge.className = "tag lib in"
-    libBadge.textContent = accountScope ? `已在库 · ${accountScope}` : "已在库"
+    const showScope = accountScope && !(availableScopes.length <= 1 && accountScope === "默认分组")
+    libBadge.textContent = showScope ? `已在库 · ${accountScope}` : "已在库"
     saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>更新对标</span>`
   } else {
     libBadge.className = "tag lib out"
@@ -146,7 +149,7 @@ async function init(): Promise<void> {
   const footDir = el("#foot-dir")
   const bridgeConnected = Boolean(bridgeRes?.ok && bridgeRes.data.connected)
   if (bridgeConnected && bridgeRes?.ok) {
-    const modeLabel = bridgeRes.data.mode === "workbench" ? "已连工作台" : "已连目录"
+    const modeLabel = bridgeRes.data.mode === "workbench" ? "已连工作台" : "已连本地库"
     pill.textContent = modeLabel
     pill.className = "pill ok"
     const dirPath = bridgeRes.data.config?.data_dir || ""
