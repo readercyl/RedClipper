@@ -1,19 +1,49 @@
 ---
 name: redclipper
-description: "通过 redclipper CLI 与本地 JSON 目录管理小红书对标采集浏览器扩展：查看或切换保存目录（data_dir）与分库标签（scopes）、检索或导入导出已采集的笔记与博主数据、检查并执行 GitHub Releases 在线升级。"
+description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理小红书对标采集浏览器扩展：安装与配置扩展、切换保存目录（data_dir）与分库标签（scopes）、检索或导入导出笔记与博主数据、执行只读 SQL 查询，以及通过 GitHub Releases 在线升级。"
 ---
 
 # RedClipper · 小红书对标采集 Agent Skill
 
-当用户需要让你读取、分析、整理小红书对标笔记/博主数据，或修改 RedClipper 浏览器扩展的保存目录、分组标签与在线升级时，按本技能执行。
+当用户把 RedClipper 仓库交给你安装到浏览器，或需要让你读取、检索、SQL 分析本地采集的小红书笔记与博主数据时，按本技能执行。
 
-## 一、快速接入与常用 CLI 命令
+## 一、帮用户首次安装到浏览器（macOS / Linux / Windows）
 
-优先使用 `--json` 获取结构化结果；如首次接入，先执行 `redclipper status --json` 了解当前保存目录（`data_dir`）、分组标签（`available_scopes`）与已采集条数：
+### 方式 A：免 Node 直接装 Release 安装包（推荐，仅需 Python 3 + Chrome/Edge）
 
 ```bash
-# 1. 查看状态、本地保存路径与已有条数
+# macOS / Linux：下载校验最新 Release 并注册 CLI、Native Host 与 Skill
+curl -fsSL https://raw.githubusercontent.com/readercyl/RedClipper/main/scripts/install-from-release.sh | bash
+```
+
+或者让用户把最新 `RedClipper-vX.Y.Z.zip` 解压到固定普通目录（避免放在受系统权限保护的特殊目录，如默认 `~/.local/share/RedClipper/extension`），然后执行：
+
+```bash
+# macOS / Linux
+bash "<解压目录>/host/install.sh"
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File "<解压目录>\host\install.ps1"
+```
+
+### 方式 B：从仓库源码编译安装
+
+```bash
+npm install && npm run build
+bash dist/host/install.sh
+```
+
+**最后一步（浏览器安全边界，必须由用户在浏览器里点击一次）**：
+告知用户打开 Chrome/Edge 地址栏 `chrome://extensions`（或 `edge://extensions`）→ 开启「开发者模式」→ 点击「加载已解压的扩展程序」→ 选择上述解压后的扩展目录（如 `~/.local/share/RedClipper/extension` 或仓库 `dist/`）。加载后可用 `redclipper status --json` 验证连通状态。
+
+## 二、常用 CLI 与只读 SQL 查询命令
+
+优先使用 `--json` 获取结构化结果；接入后先执行 `redclipper status --json` 了解当前 `data_dir`、`db_path`、`available_scopes` 与条数：
+
+```bash
+# 1. 查看状态、保存目录、SQLite 数据库路径与数量
 redclipper status --json
+redclipper db-info --json
 
 # 2. 修改保存目录与自定义分库标签（如按账号或赛道分类）
 redclipper config set --data-dir "/path/to/your/RedClipperData" --json
@@ -26,32 +56,32 @@ redclipper get --type note --id <note_id_or_url> --json
 redclipper get --type creator --id <user_id_or_url> --json
 redclipper delete --type note --id <note_id_or_url> --json
 
-# 4. 导入与导出（支持键值对文本或 JSON）
+# 4. 在本地 SQLite 数据库执行只读 SQL 查询（自动与 JSON 同步）
+redclipper sql "SELECT id, title, author, likes, collects, account_scope FROM notes ORDER BY likes DESC LIMIT 20" --json
+
+# 5. 导入与导出（支持键值对文本、JSON、CSV、SQLite 快照）
 redclipper import --type note --scope auto --file note.txt --json
 redclipper import --type creator --scope auto --stdin --json
 redclipper export --type notes --format csv --out ./notes.csv
+redclipper export --format sqlite --out ./backup.db
 
-# 5. 检查并从 GitHub Releases 自动升级扩展
+# 6. 检查并从 GitHub Releases 自动升级扩展
 redclipper check-update --json
 redclipper update --json
 ```
 
-若本机尚未注册 `redclipper` 命令，可在用户解压的扩展目录内执行一次：
+## 三、本地数据与数据库结构
 
-```bash
-bash "<扩展目录>/host/install.sh"
-```
+所有数据仅保存在用户本机 `data_dir` 下（若用户仅在浏览器独立模式下使用，则存于浏览器本地存储并可在设置页导出或一键同步到本地目录）：
 
-## 二、本地数据结构（也可直接读取 JSON）
+- `<data_dir>/redclipper.db`（兼容工作台目录时为 `<data_dir>/.ai/redclipper.db`）：SQLite 本地数据库，包含 `notes` 表与 `creators` 表（带 `account_scope`、`likes`、`fans_count`、`captured_at` 索引及完整 `raw_json`）。
+- `<data_dir>/cases.json`：标准化笔记列表（20 核心字段 + 归属分组）。
+- `<data_dir>/creators.json`：标准化博主列表（13 核心字段 + 归属分组）。
+- `<data_dir>/raw/`：单条原始完整 JSON 存档。
 
-所有数据仅保存在用户指定的 `data_dir` 下，可随时用 CLI 或直接读取以下文件：
+## 四、操作原则
 
-- `<data_dir>/cases.json`：已入库小红书笔记列表（标准化结构，含 `20` 个核心采集字段：`note_id` / `url` / `type` / `title` / `content` / `hashtags` / `liked_count` / `collected_count` / `comment_count` / `share_count` / `published_at` / `collected_at` / `author` / `image_count` / `cover_url` / `image_urls` / `duration_sec` / `video_url` 与所属分组 `account_scope`）。
-- `<data_dir>/creators.json`：已入库博主列表（含 `13` 个核心字段：`platform_uid` / `profile_url` / `pgy_url` / `name` / `cover_url` / `xhs_id` / `gender` / `ip_location` / `bio` / `fans_count` / `likes_saves_count` / `following_count` / `captured_at` 与 `account_scope`）。
-- `<data_dir>/raw/`（或工作台下的 `.ai/redclipper_raw/`）：单条原始完整 JSON 存档。
-
-## 三、操作原则
-
-- 先跑 `redclipper status --json` 核对真实 `data_dir` 再读写，不要猜测硬编码路径。
-- 如果用户只是询问或分析已有对标笔记，保持只读；需要写入/删除时尽量用 `redclipper` CLI 以复用文件锁与索引更新。
+- 先跑 `redclipper status --json` 核对真实 `data_dir` 和 `db_path` 再读写，不要猜测路径。
+- 分析、总结与筛选优先用 `redclipper sql`（只读 `SELECT`）或 `redclipper list --json`，写入/删除通过 `redclipper` CLI 以维持文件锁与 JSON/SQLite 同步。
+- Chrome 限制外部脚本静默加载未上架的本地解压扩展，不要尝试绕过浏览器策略；帮用户准备好目录并运行 `install.sh` / `install.ps1` 后，给出明确目录路径让用户在 `chrome://extensions` 一键选中即可。
 - 升级后提醒用户在扩展弹窗、设置页或 `chrome://extensions` 点一次「重载 / 刷新」即可启用新版。

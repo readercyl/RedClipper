@@ -11,13 +11,13 @@ import ast
 import contextlib
 import csv
 import datetime as dt
-import fcntl
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import struct
 import sys
@@ -30,6 +30,11 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 HOST_VERSION = "0.2.0"
 NATIVE_HOST_NAME = "com.redclipper.host"
@@ -224,23 +229,41 @@ def detect_available_scopes(data_dir: Path, cfg: Optional[Dict[str, Any]] = None
     return list(DEFAULT_PUBLIC_SCOPES)
 
 
+def _chromium_browser_bases() -> List[Tuple[str, Path]]:
+    if sys.platform == "darwin":
+        app_support = Path.home() / "Library" / "Application Support"
+        return [
+            ("Chrome", app_support / "Google" / "Chrome"),
+            ("Chromium", app_support / "Chromium"),
+            ("Microsoft Edge", app_support / "Microsoft Edge"),
+            ("Arc", app_support / "Arc" / "User Data"),
+            ("BraveSoftware", app_support / "BraveSoftware" / "Brave-Browser"),
+            ("Vivaldi", app_support / "Vivaldi"),
+        ]
+    if sys.platform == "win32":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        return [
+            ("Chrome", local_app / "Google" / "Chrome" / "User Data"),
+            ("Microsoft Edge", local_app / "Microsoft" / "Edge" / "User Data"),
+            ("BraveSoftware", local_app / "BraveSoftware" / "Brave-Browser" / "User Data"),
+            ("Chromium", local_app / "Chromium" / "User Data"),
+        ]
+    cfg_root = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return [
+        ("Chrome", cfg_root / "google-chrome"),
+        ("Chromium", cfg_root / "chromium"),
+        ("Microsoft Edge", cfg_root / "microsoft-edge"),
+        ("BraveSoftware", cfg_root / "BraveSoftware" / "Brave-Browser"),
+        ("Vivaldi", cfg_root / "vivaldi"),
+    ]
+
+
 def detect_browser_extension_dirs() -> List[Dict[str, str]]:
     if os.environ.get("REDCLIPPER_SKIP_BROWSER_SCAN") == "1":
         return []
-    app_support = Path.home() / "Library" / "Application Support"
-    if not app_support.is_dir():
-        return []
-    browser_bases = [
-        app_support / "Google" / "Chrome",
-        app_support / "Chromium",
-        app_support / "Microsoft Edge",
-        app_support / "Arc" / "User Data",
-        app_support / "BraveSoftware" / "Brave-Browser",
-        app_support / "Vivaldi",
-    ]
     seen_paths = set()
     results: List[Dict[str, str]] = []
-    for base in browser_bases:
+    for browser_label, base in _chromium_browser_bases():
         try:
             if not base.is_dir():
                 continue
@@ -266,7 +289,7 @@ def detect_browser_extension_dirs() -> List[Dict[str, str]]:
                 ver = get_installed_version(ext_path)
                 results.append(
                     {
-                        "browser": base.name,
+                        "browser": browser_label,
                         "profile": pref_file.parent.name,
                         "path": str(ext_path),
                         "version": ver,
@@ -397,11 +420,23 @@ def data_lock(data_dir: Path):
     lock_dir.mkdir(parents=True, exist_ok=True)
     lock_path = lock_dir / "store.lock"
     with lock_path.open("a+b") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+        if fcntl is not None:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+        else:
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                with contextlib.suppress(OSError):
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def ensure_tables(data_dir: Path) -> None:
@@ -418,6 +453,209 @@ def resolve_raw_dir(cfg: Dict[str, Any], data_dir: Path) -> Path:
     if detect_data_mode(data_dir) == "workbench":
         return data_dir / ".ai" / "redclipper_raw"
     return data_dir / "raw"
+
+
+def resolve_db_path(cfg: Dict[str, Any], data_dir: Path) -> Path:
+    custom = str(cfg.get("db_path") or "").strip()
+    if custom:
+        return Path(custom).expanduser().resolve()
+    if detect_data_mode(data_dir) == "workbench":
+        return data_dir / ".ai" / "redclipper.db"
+    return data_dir / "redclipper.db"
+
+
+def _init_sqlite_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS meta (
+            k TEXT PRIMARY KEY,
+            v TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notes (
+            id TEXT PRIMARY KEY,
+            note_id TEXT,
+            url TEXT,
+            note_type TEXT,
+            title TEXT,
+            content TEXT,
+            account_scope TEXT,
+            author TEXT,
+            author_uid TEXT,
+            likes INTEGER,
+            collects INTEGER,
+            comments INTEGER,
+            shares INTEGER,
+            fans_count INTEGER,
+            image_count INTEGER,
+            duration_sec INTEGER,
+            published_at TEXT,
+            captured_at TEXT,
+            updated_at TEXT,
+            is_ad_sample INTEGER DEFAULT 0,
+            brand_name TEXT,
+            raw_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_notes_scope ON notes(account_scope);
+        CREATE INDEX IF NOT EXISTS idx_notes_captured ON notes(captured_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_notes_likes ON notes(likes DESC);
+        CREATE TABLE IF NOT EXISTS creators (
+            id TEXT PRIMARY KEY,
+            platform_uid TEXT,
+            profile_url TEXT,
+            name TEXT,
+            xhs_id TEXT,
+            gender TEXT,
+            ip_location TEXT,
+            bio TEXT,
+            account_scope TEXT,
+            fans_count INTEGER,
+            likes_saves_count INTEGER,
+            following_count INTEGER,
+            captured_at TEXT,
+            updated_at TEXT,
+            raw_json TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_creators_scope ON creators(account_scope);
+        CREATE INDEX IF NOT EXISTS idx_creators_fans ON creators(fans_count DESC);
+        """
+    )
+
+
+def _sig_str(path: Path) -> str:
+    sig = _stat_sig(path)
+    return f"{sig[0]}:{sig[1]}" if sig else "0:0"
+
+
+def sync_sqlite_db(
+    cfg: Dict[str, Any],
+    data_dir: Path,
+    cases: Optional[List[Dict[str, Any]]] = None,
+    creators: Optional[List[Dict[str, Any]]] = None,
+    force: bool = False,
+) -> Path:
+    db_path = resolve_db_path(cfg, data_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    cases_path = data_dir / "cases.json"
+    creators_path = data_dir / "creators.json"
+    c_sig = _sig_str(cases_path)
+    r_sig = _sig_str(creators_path)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        _init_sqlite_schema(conn)
+        if not force and cases is None and creators is None and db_path.is_file():
+            meta = dict(conn.execute("SELECT k, v FROM meta").fetchall())
+            if meta.get("cases_sig") == c_sig and meta.get("creators_sig") == r_sig:
+                return db_path
+
+        if cases is None:
+            raw_cases = read_json(cases_path, default=[])
+            cases = raw_cases if isinstance(raw_cases, list) else []
+        if creators is None:
+            raw_creators = read_json(creators_path, default=[])
+            creators = raw_creators if isinstance(raw_creators, list) else []
+
+        conn.execute("DELETE FROM notes")
+        note_rows = []
+        for row in cases:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+            note_rows.append(
+                (
+                    str(row.get("id") or ""),
+                    str(row.get("note_id") or ""),
+                    str(row.get("url") or ""),
+                    str(row.get("note_type") or ""),
+                    str(row.get("title") or ""),
+                    str(row.get("content") or ""),
+                    str(row.get("account_scope") or ""),
+                    str(row.get("author") or ""),
+                    str(row.get("author_uid") or ""),
+                    metrics.get("likes"),
+                    metrics.get("collects"),
+                    metrics.get("comments"),
+                    row.get("share_count"),
+                    row.get("author_fans"),
+                    row.get("image_count"),
+                    row.get("duration_sec"),
+                    str(row.get("published_at") or ""),
+                    str(row.get("collected_at") or row.get("captured_at") or ""),
+                    str(row.get("updated_at") or ""),
+                    1 if row.get("is_ad_sample") else 0,
+                    str(row.get("brand_name") or ""),
+                    json.dumps(row, ensure_ascii=False),
+                )
+            )
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO notes (
+                id, note_id, url, note_type, title, content, account_scope, author, author_uid,
+                likes, collects, comments, shares, fans_count, image_count, duration_sec,
+                published_at, captured_at, updated_at, is_ad_sample, brand_name, raw_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            note_rows,
+        )
+
+        conn.execute("DELETE FROM creators")
+        creator_rows = []
+        for row in creators:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            creator_rows.append(
+                (
+                    str(row.get("id") or ""),
+                    str(row.get("platform_uid") or ""),
+                    str(row.get("profile_url") or ""),
+                    str(row.get("name") or ""),
+                    str(row.get("xhs_id") or ""),
+                    str(row.get("gender") or ""),
+                    str(row.get("ip_location") or ""),
+                    str(row.get("bio") or ""),
+                    str(row.get("account_scope") or ""),
+                    row.get("fans_count"),
+                    row.get("likes_saves_count"),
+                    row.get("following_count"),
+                    str(row.get("captured_at") or ""),
+                    str(row.get("updated_at") or ""),
+                    json.dumps(row, ensure_ascii=False),
+                )
+            )
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO creators (
+                id, platform_uid, profile_url, name, xhs_id, gender, ip_location, bio,
+                account_scope, fans_count, likes_saves_count, following_count,
+                captured_at, updated_at, raw_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            creator_rows,
+        )
+
+        conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", ("cases_sig", c_sig))
+        conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", ("creators_sig", r_sig))
+        conn.commit()
+    return db_path
+
+
+def query_sqlite_readonly(cfg: Dict[str, Any], sql_text: str, limit: int = 200) -> Dict[str, Any]:
+    raw_sql = str(sql_text or "").strip().rstrip("; \t\r\n")
+    if not raw_sql:
+        raise ValueError("SQL 查询不能为空")
+    first_word = re.match(r"^(?:--[^\n]*\n\s*|/\*[\s\S]*?\*/\s*)*([A-Za-z]+)", raw_sql)
+    if not first_word or first_word.group(1).upper() not in ("SELECT", "WITH", "PRAGMA", "EXPLAIN"):
+        raise ValueError("为了保护本地库，sql 命令仅支持只读查询（SELECT / WITH / PRAGMA / EXPLAIN）")
+
+    data_dir = Path(cfg["data_dir"]).expanduser().resolve()
+    db_path = sync_sqlite_db(cfg, data_dir)
+    uri = f"{db_path.as_uri()}?mode=ro"
+    max_rows = max(1, min(1000, int(limit or 200)))
+    with sqlite3.connect(uri, uri=True) as conn:
+        cur = conn.execute(raw_sql)
+        cols = [d[0] for d in (cur.description or [])]
+        fetched = cur.fetchmany(max_rows)
+    rows = [dict(zip(cols, rec)) for rec in fetched]
+    return {"db_path": str(db_path), "columns": cols, "count": len(rows), "rows": rows}
 
 
 def parse_int_metric(val: Any) -> Optional[int]:
@@ -805,6 +1043,7 @@ def delete_item(cfg: Dict[str, Any], kind: str, item_id: str, url: str = "") -> 
             return {"deleted": False, "kind": norm_kind, "id": probe_key}
         removed = rows_list.pop(idx)
         atomic_json(data_dir / fname, rows_list)
+        sync_sqlite_db(cfg, data_dir)
         return {"deleted": True, "kind": norm_kind, "id": str(removed.get("id") or probe_key)}
 
 
@@ -1092,6 +1331,7 @@ def save_note_to_dir(
             cases.append(entry)
             action = "added"
         atomic_json(data_dir / "cases.json", cases)
+        sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
 
         raw_path = ""
         if cfg.get("save_raw", True):
@@ -1161,6 +1401,7 @@ def save_creator_to_dir(
             creators.append(entry)
             action = "added"
         atomic_json(data_dir / "creators.json", creators)
+        sync_sqlite_db(cfg, data_dir, cases=cases, creators=creators)
 
         raw_path = ""
         if cfg.get("save_raw", True):
@@ -1420,7 +1661,33 @@ def apply_zip_update(
     return {"version": version, "install_dir": str(install_dir)}
 
 
-def install_native_host(extension_dir: Optional[str] = None, data_dir: Optional[str] = None) -> Dict[str, Any]:
+def _install_agent_skill_files(skill_source: Path) -> List[str]:
+    if not skill_source.is_file():
+        return []
+    installed: List[str] = []
+    content = skill_source.read_text(encoding="utf-8")
+    candidates = [
+        Path.home() / ".agents" / "skills" / "redclipper",
+        Path.home() / ".claude" / "skills" / "redclipper",
+    ]
+    for idx, skill_dir in enumerate(candidates):
+        if idx > 0 and not skill_dir.parent.exists():
+            continue
+        if skill_dir.is_symlink() or (skill_dir / "SKILL.md").is_symlink():
+            installed.append(str(skill_dir / "SKILL.md"))
+            continue
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        target_file = skill_dir / "SKILL.md"
+        target_file.write_text(content, encoding="utf-8")
+        installed.append(str(target_file))
+    return installed
+
+
+def install_native_host(
+    extension_dir: Optional[str] = None,
+    data_dir: Optional[str] = None,
+    install_skill: bool = False,
+) -> Dict[str, Any]:
     cfg = load_config()
     ext_path = Path(extension_dir).expanduser().resolve() if extension_dir else Path(cfg.get("install_dir") or default_install_dir()).resolve()
     if not ext_path.is_dir() or not (ext_path / "manifest.json").is_file():
@@ -1428,55 +1695,88 @@ def install_native_host(extension_dir: Optional[str] = None, data_dir: Optional[
 
     script_in_ext = ext_path / "host" / "redclipper.py"
     target_script = script_in_ext if script_in_ext.is_file() else Path(__file__).resolve()
+    py_exe = sys.executable or "/usr/bin/python3"
 
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    wrapper_path = CONFIG_DIR / "native-host.sh"
-    wrapper_path.write_text(
-        "#!/bin/sh\n"
-        f'exec env -u PYTHONPATH /usr/bin/python3 "{target_script}" native-host\n',
-        encoding="utf-8",
-    )
-    wrapper_path.chmod(0o755)
-
     cli_dir = Path.home() / ".local" / "bin"
     cli_dir.mkdir(parents=True, exist_ok=True)
-    cli_bin = cli_dir / "redclipper"
-    cli_bin.write_text(
-        "#!/bin/sh\n"
-        f'exec env -u PYTHONPATH /usr/bin/python3 "{target_script}" "$@"\n',
-        encoding="utf-8",
-    )
-    cli_bin.chmod(0o755)
-
-    host_manifest = {
-        "name": NATIVE_HOST_NAME,
-        "description": "RedClipper Local Benchmark Bridge & Updater",
-        "path": str(wrapper_path),
-        "type": "stdio",
-        "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
-    }
-
-    app_support = Path.home() / "Library" / "Application Support"
-    browser_bases = [
-        app_support / "Google" / "Chrome",
-        app_support / "Chromium",
-        app_support / "Microsoft Edge",
-        app_support / "Arc" / "User Data",
-        app_support / "BraveSoftware" / "Brave-Browser",
-        app_support / "Vivaldi",
-    ]
     installed_manifests: List[str] = []
-    for base in browser_bases:
-        if base.exists() or base == app_support / "Google" / "Chrome":
-            nm_dir = base / "NativeMessagingHosts"
-            nm_dir.mkdir(parents=True, exist_ok=True)
-            mf_path = nm_dir / f"{NATIVE_HOST_NAME}.json"
-            atomic_json(mf_path, host_manifest)
-            installed_manifests.append(str(mf_path))
-            legacy_mf_path = nm_dir / f"{LEGACY_NATIVE_HOST_NAME}.json"
-            if legacy_mf_path.exists():
-                atomic_json(legacy_mf_path, {**host_manifest, "name": LEGACY_NATIVE_HOST_NAME})
-                installed_manifests.append(str(legacy_mf_path))
+
+    if sys.platform == "win32":
+        wrapper_path = CONFIG_DIR / "native-host.bat"
+        wrapper_path.write_text(
+            "@echo off\r\n"
+            "set PYTHONPATH=\r\n"
+            f'"{py_exe}" "{target_script}" native-host\r\n',
+            encoding="utf-8",
+        )
+        cli_bin = cli_dir / "redclipper.cmd"
+        cli_bin.write_text(
+            "@echo off\r\n"
+            "set PYTHONPATH=\r\n"
+            f'"{py_exe}" "{target_script}" %*\r\n',
+            encoding="utf-8",
+        )
+        host_manifest = {
+            "name": NATIVE_HOST_NAME,
+            "description": "RedClipper Local Benchmark Bridge & Updater",
+            "path": str(wrapper_path),
+            "type": "stdio",
+            "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
+        }
+        mf_path = CONFIG_DIR / f"{NATIVE_HOST_NAME}.json"
+        atomic_json(mf_path, host_manifest)
+        installed_manifests.append(str(mf_path))
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            for reg_base in (
+                r"Software\Google\Chrome\NativeMessagingHosts",
+                r"Software\Microsoft\Edge\NativeMessagingHosts",
+            ):
+                key_path = f"{reg_base}\\{NATIVE_HOST_NAME}"
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+                    winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(mf_path))
+                installed_manifests.append(f"HKCU\\{key_path}")
+        except ImportError:
+            pass
+    else:
+        wrapper_path = CONFIG_DIR / "native-host.sh"
+        wrapper_path.write_text(
+            "#!/bin/sh\n"
+            f'exec env -u PYTHONPATH "{py_exe}" "{target_script}" native-host\n',
+            encoding="utf-8",
+        )
+        wrapper_path.chmod(0o755)
+
+        cli_bin = cli_dir / "redclipper"
+        cli_bin.write_text(
+            "#!/bin/sh\n"
+            f'exec env -u PYTHONPATH "{py_exe}" "{target_script}" "$@"\n',
+            encoding="utf-8",
+        )
+        cli_bin.chmod(0o755)
+
+        host_manifest = {
+            "name": NATIVE_HOST_NAME,
+            "description": "RedClipper Local Benchmark Bridge & Updater",
+            "path": str(wrapper_path),
+            "type": "stdio",
+            "allowed_origins": [f"chrome-extension://{EXTENSION_ID}/"],
+        }
+
+        browser_bases = _chromium_browser_bases()
+        for idx, (_browser_label, base) in enumerate(browser_bases):
+            if base.exists() or idx == 0:
+                nm_dir = base / "NativeMessagingHosts"
+                nm_dir.mkdir(parents=True, exist_ok=True)
+                mf_path = nm_dir / f"{NATIVE_HOST_NAME}.json"
+                atomic_json(mf_path, host_manifest)
+                installed_manifests.append(str(mf_path))
+                legacy_mf_path = nm_dir / f"{LEGACY_NATIVE_HOST_NAME}.json"
+                if legacy_mf_path.exists():
+                    atomic_json(legacy_mf_path, {**host_manifest, "name": LEGACY_NATIVE_HOST_NAME})
+                    installed_manifests.append(str(legacy_mf_path))
 
     patch: Dict[str, Any] = {"install_dir": str(ext_path)}
     if data_dir:
@@ -1486,6 +1786,7 @@ def install_native_host(extension_dir: Optional[str] = None, data_dir: Optional[
     skill_path = ext_path / "host" / "SKILL.md"
     if not skill_path.is_file():
         skill_path = Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"
+    installed_skills = _install_agent_skill_files(skill_path) if install_skill else []
 
     return {
         "extension_id": EXTENSION_ID,
@@ -1493,6 +1794,7 @@ def install_native_host(extension_dir: Optional[str] = None, data_dir: Optional[
         "cli_path": str(cli_bin),
         "wrapper_path": str(wrapper_path),
         "skill_path": str(skill_path) if skill_path.is_file() else "",
+        "installed_skills": installed_skills,
         "manifests": installed_manifests,
         "config": saved_cfg,
     }
@@ -1564,6 +1866,7 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
                 "browser_install_dir": browser_dir,
                 "is_chrome_zip_install": is_zip_install,
                 "mode": detect_data_mode(data_dir),
+                "db_path": str(resolve_db_path(cfg, data_dir)),
                 "notes_count": len(cases_list),
                 "creators_count": len(creators_list),
                 "recent": list_recent_items(cfg, limit=8),
@@ -1630,6 +1933,41 @@ def handle_native_request(req: Dict[str, Any]) -> Dict[str, Any]:
             scope_choice=str(payload.get("account_scope") or cfg.get("default_scope") or "auto"),
         )
         return {"ok": True, "data": res}
+    if action == "import_batch":
+        notes_in = payload.get("notes") if isinstance(payload.get("notes"), list) else []
+        creators_in = payload.get("creators") if isinstance(payload.get("creators"), list) else []
+        synced_notes = 0
+        synced_creators = 0
+        for item in notes_in:
+            if not isinstance(item, dict):
+                continue
+            rec = item.get("record") if isinstance(item.get("record"), dict) else item
+            save_note_to_dir(
+                cfg,
+                rec,
+                scope_choice=str(item.get("account_scope") or cfg.get("default_scope") or "auto"),
+                is_ad_sample=item.get("is_ad_sample") if "is_ad_sample" in item else None,
+                brand_name=str(item.get("brand_name") or "") if "brand_name" in item else None,
+            )
+            synced_notes += 1
+        for item in creators_in:
+            if not isinstance(item, dict):
+                continue
+            rec = item.get("record") if isinstance(item.get("record"), dict) else item
+            save_creator_to_dir(
+                cfg,
+                rec,
+                scope_choice=str(item.get("account_scope") or cfg.get("default_scope") or "auto"),
+            )
+            synced_creators += 1
+        return {
+            "ok": True,
+            "data": {
+                "synced_notes": synced_notes,
+                "synced_creators": synced_creators,
+                "recent": list_recent_items(cfg, limit=8),
+            },
+        }
     if action == "apply_update":
         inst = Path(str(cfg.get("install_dir") or default_install_dir())).expanduser().resolve()
         res = apply_zip_update(
@@ -1735,8 +2073,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_exp = sub.add_parser("export", help="导出本地采集数据")
     p_exp.add_argument("--type", choices=("notes", "creators"), default="notes")
-    p_exp.add_argument("--format", choices=("json", "csv"), default="json")
+    p_exp.add_argument("--format", choices=("json", "csv", "sqlite"), default="json")
     p_exp.add_argument("--out")
+
+    p_db = sub.add_parser("db-info", help="查看本地 SQLite 数据库路径与记录统计")
+    p_db.add_argument("--json", action="store_true")
+
+    p_sql = sub.add_parser("sql", help="在本地 SQLite 数据库上执行只读 SQL 查询")
+    p_sql.add_argument("query", help="只读 SQL 查询语句，如：SELECT id, title, likes FROM notes LIMIT 10")
+    p_sql.add_argument("--limit", type=int, default=200)
+    p_sql.add_argument("--json", action="store_true")
 
     p_chk = sub.add_parser("check-update", help="检查 GitHub 最新版本")
     p_chk.add_argument("--json", action="store_true")
@@ -1751,6 +2097,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_inst = sub.add_parser("install-host", help="注册 Chrome Native Messaging 与 redclipper CLI")
     p_inst.add_argument("--extension-dir")
     p_inst.add_argument("--data-dir")
+    p_inst.add_argument("--install-skill", action="store_true", help="同时安装通用 SKILL.md 到本地智能体技能目录")
     p_inst.add_argument("--json", action="store_true")
 
     p_skill = sub.add_parser("skill", help="输出通用 Agent Skill 文档（供接入任意 AI 智能体）")
@@ -1778,6 +2125,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "config_path": str(CONFIG_PATH),
                 "data_dir": str(data_dir),
                 "mode": detect_data_mode(data_dir),
+                "db_path": str(resolve_db_path(cfg, data_dir)),
                 "available_scopes": detect_available_scopes(data_dir, cfg),
                 "raw_dir": str(resolve_raw_dir(cfg, data_dir)),
                 "install_dir": str(inst_dir) if inst_dir else "",
@@ -1886,6 +2234,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 0
 
         if args.cmd == "export":
+            if args.format == "sqlite":
+                db_path = sync_sqlite_db(cfg, data_dir)
+                if args.out:
+                    out_path = Path(args.out).expanduser().resolve()
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    with sqlite3.connect(str(db_path)) as src_conn, sqlite3.connect(str(out_path)) as dst_conn:
+                        src_conn.backup(dst_conn)
+                    print(str(out_path))
+                else:
+                    print(str(db_path))
+                return 0
             fname = "cases.json" if args.type == "notes" else "creators.json"
             rows = read_json(data_dir / fname, default=[])
             if not isinstance(rows, list):
@@ -1944,8 +2303,33 @@ def main(argv: Optional[List[str]] = None) -> int:
             print_result({"updated": True, **res}, args.json)
             return 0
 
+        if args.cmd == "db-info":
+            db_path = sync_sqlite_db(cfg, data_dir)
+            with sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True) as conn:
+                n_cnt = int(conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
+                c_cnt = int(conn.execute("SELECT COUNT(*) FROM creators").fetchone()[0])
+            print_result(
+                {
+                    "db_path": str(db_path),
+                    "notes_count": n_cnt,
+                    "creators_count": c_cnt,
+                    "tables": ["notes", "creators", "meta"],
+                },
+                args.json,
+            )
+            return 0
+
+        if args.cmd == "sql":
+            res = query_sqlite_readonly(cfg, args.query, limit=args.limit)
+            print_result(res, args.json)
+            return 0
+
         if args.cmd == "install-host":
-            res = install_native_host(extension_dir=args.extension_dir, data_dir=args.data_dir)
+            res = install_native_host(
+                extension_dir=args.extension_dir,
+                data_dir=args.data_dir,
+                install_skill=bool(args.install_skill),
+            )
             print_result(res, args.json)
             return 0
 

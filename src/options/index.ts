@@ -34,6 +34,7 @@ let pendingUpdate: UpdateInfo | null = null
 let bridgeConnected = false
 let detectedBrowserDir = ""
 let currentDataMode: "workbench" | "folder" = "folder"
+let currentDbPath = ""
 let currentScopes: string[] = ["默认分组"]
 let activeAgentScenario: AgentPromptScenario = "library"
 
@@ -64,10 +65,54 @@ function updateAgentPromptPreview(): void {
     mode: currentDataMode,
     dataDir: dataDirVal || undefined,
     rawDir: rawDirVal || undefined,
+    dbPath: currentDbPath || undefined,
     installDir: installDirVal || undefined,
     scopes: previewScopes,
     githubRepo: githubRepoVal || undefined
   })
+}
+
+function triggerDownload(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function updateStandaloneBox(params: {
+  connected: boolean
+  notesCount: number
+  creatorsCount: number
+}): void {
+  const box = el("#standalone-box")
+  const total = params.notesCount + params.creatorsCount
+  const showBox = total > 0 || !params.connected
+  box.hidden = !showBox
+  if (!showBox) return
+
+  const summary = el("#standalone-summary")
+  const syncBtn = el<HTMLButtonElement>("#sync-standalone-btn")
+  const jsonBtn = el<HTMLButtonElement>("#export-standalone-json")
+  const nCsvBtn = el<HTMLButtonElement>("#export-standalone-notes-csv")
+  const cCsvBtn = el<HTMLButtonElement>("#export-standalone-creators-csv")
+  const clearBtn = el<HTMLButtonElement>("#clear-standalone-btn")
+
+  if (params.connected) {
+    summary.textContent = `检测到此前浏览器独立模式暂存了 ${params.notesCount} 条笔记 / ${params.creatorsCount} 位博主，可一键同步到本地数据库：`
+    syncBtn.hidden = total === 0
+  } else {
+    summary.textContent = `浏览器内已保存：笔记 ${params.notesCount} 条 / 博主 ${params.creatorsCount} 位（无需安装即可直接导出或清空）`
+    syncBtn.hidden = true
+  }
+  jsonBtn.disabled = total === 0
+  nCsvBtn.disabled = params.notesCount === 0
+  cCsvBtn.disabled = params.creatorsCount === 0
+  clearBtn.disabled = total === 0
 }
 
 function renderScopeOptions(scopes: string[], selected: string): void {
@@ -144,8 +189,21 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     } else {
       scopeHint.hidden = true
     }
+    const dbHint = el("#db-path-hint")
+    currentDbPath = res.data.dbPath || ""
+    if (res.data.dbPath) {
+      dbHint.textContent = `本地 SQLite 数据库：${res.data.dbPath}（随写入自动同步，支持 redclipper sql 只读查询）`
+      dbHint.hidden = false
+    } else {
+      dbHint.hidden = true
+    }
     const modeName = currentDataMode === "workbench" ? "已连接工作台" : "已连本地对标库"
     badge.textContent = `${modeName} · 笔记 ${res.data.notesCount ?? 0} / 博主 ${res.data.creatorsCount ?? 0}`
+    updateStandaloneBox({
+      connected: true,
+      notesCount: res.data.standaloneNotesCount ?? 0,
+      creatorsCount: res.data.standaloneCreatorsCount ?? 0
+    })
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
@@ -180,15 +238,23 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     bridgeConnected = false
     detectedBrowserDir = ""
     currentDataMode = "folder"
-    currentScopes = ["默认分组"]
+    currentDbPath = ""
+    const availScopes = res?.ok && res.data.availableScopes?.length ? res.data.availableScopes : ["默认分组"]
+    currentScopes = availScopes
+    renderScopeOptions(availScopes, currentPrefs.defaultScope)
+    el<HTMLInputElement>("#custom-scopes").value =
+      availScopes.length === 1 && availScopes[0] === "默认分组" ? "" : availScopes.join(", ")
     el("#scope-mode-hint").hidden = true
+    el("#db-path-hint").hidden = true
     alignBtn.hidden = true
     reloadBtn.hidden = true
-    badge.textContent = "未连接本机服务"
+    const sNotes = res?.ok ? res.data.standaloneNotesCount ?? res.data.notesCount ?? 0 : 0
+    const sCreators = res?.ok ? res.data.standaloneCreatorsCount ?? res.data.creatorsCount ?? 0 : 0
+    badge.textContent = `浏览器独立模式 · 笔记 ${sNotes} / 博主 ${sCreators}`
     guide.hidden = false
+    updateStandaloneBox({ connected: false, notesCount: sNotes, creatorsCount: sCreators })
     updateAgentPromptPreview()
-    const errMsg = res && !res.ok ? res.error : res?.data?.error || "未安装本机连接服务"
-    setStatus("#bridge-status", errMsg, "err")
+    setStatus("#bridge-status", "当前正在浏览器内独立运行；如需读写本地文件夹可安装本机助手", "")
     return null
   }
 }
@@ -287,6 +353,59 @@ async function init(): Promise<void> {
     void refreshBridge()
   })
 
+  el("#sync-standalone-btn").addEventListener("click", async () => {
+    setStatus("#bridge-status", "正在将浏览器暂存记录同步到本地数据库…")
+    const res = (await chrome.runtime.sendMessage({
+      type: "SYNC_STANDALONE_TO_BRIDGE"
+    })) as BridgeResponse<{ synced_notes: number; synced_creators: number }>
+    if (!res?.ok) {
+      setStatus("#bridge-status", res?.error || "同步失败", "err")
+      return
+    }
+    await refreshBridge()
+    setStatus(
+      "#bridge-status",
+      `已同步 ${res.data.synced_notes} 条笔记与 ${res.data.synced_creators} 位博主到本地数据库`,
+      "ok"
+    )
+  })
+
+  el("#export-standalone-json").addEventListener("click", async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "EXPORT_STANDALONE" })) as BridgeResponse<{
+      notes: unknown[]
+      creators: unknown[]
+    }>
+    if (!res?.ok) return
+    const payload = JSON.stringify({ notes: res.data.notes, creators: res.data.creators }, null, 2)
+    triggerDownload(`redclipper-browser-export-${Date.now()}.json`, payload, "application/json;charset=utf-8")
+    setStatus("#bridge-status", "已导出浏览器存储 JSON", "ok")
+  })
+
+  el("#export-standalone-notes-csv").addEventListener("click", async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "EXPORT_STANDALONE" })) as BridgeResponse<{
+      notesCsv: string
+    }>
+    if (!res?.ok) return
+    triggerDownload(`redclipper-notes-${Date.now()}.csv`, res.data.notesCsv, "text/csv;charset=utf-8")
+    setStatus("#bridge-status", "已导出笔记 CSV", "ok")
+  })
+
+  el("#export-standalone-creators-csv").addEventListener("click", async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "EXPORT_STANDALONE" })) as BridgeResponse<{
+      creatorsCsv: string
+    }>
+    if (!res?.ok) return
+    triggerDownload(`redclipper-creators-${Date.now()}.csv`, res.data.creatorsCsv, "text/csv;charset=utf-8")
+    setStatus("#bridge-status", "已导出博主 CSV", "ok")
+  })
+
+  el("#clear-standalone-btn").addEventListener("click", async () => {
+    if (!window.confirm("确定清空浏览器内暂存的采集记录吗？该操作不可恢复。")) return
+    await chrome.runtime.sendMessage({ type: "CLEAR_STANDALONE" })
+    await refreshBridge()
+    setStatus("#bridge-status", "已清空浏览器暂存记录", "ok")
+  })
+
   el("#align-browser-dir").addEventListener("click", async () => {
     if (!detectedBrowserDir) return
     setStatus("#bridge-status", "正在对齐扩展目录…")
@@ -304,6 +423,7 @@ async function init(): Promise<void> {
 
   el("#save-bridge-config").addEventListener("click", async () => {
     const defaultScope = el<HTMLSelectElement>("#default-scope").value as AccountScopeChoice
+    const customScopes = parseCustomScopesInput(el<HTMLInputElement>("#custom-scopes").value)
     currentPrefs = await savePreferences({
       ...currentPrefs,
       defaultScope,
@@ -311,10 +431,11 @@ async function init(): Promise<void> {
     })
 
     if (!bridgeConnected) {
-      setStatus("#bridge-status", "已保存扩展设置；连接本机服务后可保存本地目录", "ok")
+      await chrome.runtime.sendMessage({ type: "SET_STANDALONE_SCOPES", scopes: customScopes })
+      await refreshBridge()
+      setStatus("#bridge-status", "已保存独立模式分组与扩展设置", "ok")
       return
     }
-    const customScopes = parseCustomScopesInput(el<HTMLInputElement>("#custom-scopes").value)
     const patch: Partial<BridgeConfig> = {
       data_dir: el<HTMLInputElement>("#data-dir").value.trim(),
       install_dir: el<HTMLInputElement>("#install-dir").value.trim(),

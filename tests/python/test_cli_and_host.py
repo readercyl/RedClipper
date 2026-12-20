@@ -500,12 +500,79 @@ class TestRedClipperCli(unittest.TestCase):
         (ext_dir / "manifest.json").write_text(json.dumps({"version": "0.2.0"}), encoding="utf-8")
         (ext_dir / "host" / "SKILL.md").write_text("# Test Skill\n", encoding="utf-8")
         fake_home = self.root / "pub_home"
-        with mock.patch.object(Path, "home", return_value=fake_home):
-            inst_res = self.rc.install_native_host(extension_dir=str(ext_dir), data_dir=str(self.data_dir))
+        with mock.patch.object(Path, "home", return_value=fake_home), mock.patch.object(sys, "platform", "darwin"):
+            inst_res = self.rc.install_native_host(extension_dir=str(ext_dir), data_dir=str(self.data_dir), install_skill=True)
         chrome_nm = fake_home / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
         self.assertTrue((chrome_nm / "com.redclipper.host.json").is_file())
         self.assertFalse((chrome_nm / "com.qingcheng.redclipper.json").exists())
         self.assertEqual(Path(inst_res["skill_path"]).name, "SKILL.md")
+        self.assertTrue((fake_home / ".agents/skills/redclipper/SKILL.md").is_file())
+
+    def test_sqlite_sync_readonly_sql_import_batch_and_cross_platform_paths(self) -> None:
+        cfg = self.rc.save_config({"data_dir": str(self.data_dir), "available_scopes": ["主号", "副号"]})
+
+        batch = self.rc.handle_native_request(
+            {
+                "action": "import_batch",
+                "payload": {
+                    "notes": [
+                        {
+                            "record": {
+                                "note_id": "6a9d6e5700000000250376e1",
+                                "title": "SQLite 爆款测试",
+                                "liked_count": 4200,
+                                "share_count": 88,
+                            },
+                            "account_scope": "主号",
+                        }
+                    ],
+                    "creators": [
+                        {
+                            "record": {
+                                "user_id": "5e539a0000000000010083e1",
+                                "nickname": "数据库博主",
+                                "fans_count": 12000,
+                            },
+                            "account_scope": "副号",
+                        }
+                    ],
+                },
+            }
+        )
+        self.assertTrue(batch["ok"])
+        self.assertEqual(batch["data"]["synced_notes"], 1)
+        self.assertEqual(batch["data"]["synced_creators"], 1)
+
+        db_path = self.data_dir / "redclipper.db"
+        self.assertTrue(db_path.is_file())
+
+        qres = self.rc.query_sqlite_readonly(
+            cfg, "SELECT id, title, likes, shares, account_scope FROM notes WHERE likes >= 4000;"
+        )
+        self.assertEqual(qres["count"], 1)
+        self.assertEqual(qres["rows"][0]["likes"], 4200)
+        self.assertEqual(qres["rows"][0]["shares"], 88)
+        self.assertEqual(qres["rows"][0]["account_scope"], "主号")
+
+        # Reject destructive SQL statements
+        with self.assertRaises(ValueError):
+            self.rc.query_sqlite_readonly(cfg, "DELETE FROM notes")
+        with self.assertRaises(ValueError):
+            self.rc.query_sqlite_readonly(cfg, "DROP TABLE notes")
+
+        # SQLite snapshot export works via CLI
+        snap_db = self.root / "snapshot.db"
+        self.assertEqual(self.rc.main(["export", "--format", "sqlite", "--out", str(snap_db)]), 0)
+        self.assertTrue(snap_db.is_file())
+
+        # Cross-platform Linux & Windows browser bases resolve cleanly
+        with mock.patch.object(sys, "platform", "linux"):
+            linux_bases = [name for name, _ in self.rc._chromium_browser_bases()]
+            self.assertIn("Chrome", linux_bases)
+        with mock.patch.object(sys, "platform", "win32"):
+            win_bases = [name for name, _ in self.rc._chromium_browser_bases()]
+            self.assertIn("Chrome", win_bases)
+            self.assertIn("Microsoft Edge", win_bases)
 
 
 if __name__ == "__main__":

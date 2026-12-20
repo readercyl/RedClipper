@@ -43,10 +43,25 @@
           </div>
 
           <div id="install-guide" class="guide-box" hidden>
-            <p class="guide-title">尚未连接本机助手，首次使用请在终端执行下面一行命令：</p>
+            <p class="guide-title">
+              当前正在浏览器内独立使用（无需额外安装即可采集与导出）。如需直写本机文件夹、SQLite 数据库或连接本地 Agent，请在终端执行一次：
+            </p>
             <div class="cmd-row">
               <code id="install-cmd">bash "&lt;解压后的插件文件夹&gt;/host/install.sh"</code>
               <button id="copy-install-cmd" class="button" type="button">复制命令</button>
+            </div>
+          </div>
+
+          <div id="standalone-box" class="standalone-box" hidden>
+            <div class="standalone-head">
+              <span id="standalone-summary" class="standalone-summary">浏览器本地存储：0 条</span>
+            </div>
+            <div class="standalone-actions">
+              <button id="sync-standalone-btn" class="button" type="button" hidden>同步到本地数据库</button>
+              <button id="export-standalone-json" class="button" type="button">导出 JSON</button>
+              <button id="export-standalone-notes-csv" class="button" type="button">导出笔记 CSV</button>
+              <button id="export-standalone-creators-csv" class="button" type="button">导出博主 CSV</button>
+              <button id="clear-standalone-btn" class="text-button" type="button">清空浏览器缓存</button>
             </div>
           </div>
 
@@ -70,6 +85,7 @@
               <span>自定义分库标签（选填，多个用逗号隔开）</span>
               <input id="custom-scopes" type="text" placeholder="留空使用「默认分组」，例如：主号, 副号, 灵感库" />
               <span id="scope-mode-hint" class="field-hint" hidden></span>
+              <span id="db-path-hint" class="field-hint" hidden></span>
             </label>
 
             <details class="advanced-fold">
@@ -209,8 +225,8 @@
               <p class="channel-desc">执行 <code>redclipper skill</code> 或复制上方 Skill 粘贴到任意智能体。</p>
             </div>
             <div class="channel-item">
-              <div class="channel-title">渠道 3 · 本地 JSON 文件</div>
-              <p class="channel-desc">直接读取保存目录下的 <code>cases.json</code>（笔记）与 <code>creators.json</code>（博主）。</p>
+              <div class="channel-title">渠道 3 · 本地 JSON 与 SQLite 库</div>
+              <p class="channel-desc">同时写入 <code>cases.json</code> / <code>creators.json</code> 与本地只读可查库 <code>redclipper.db</code>。</p>
             </div>
           </div>
         </section>

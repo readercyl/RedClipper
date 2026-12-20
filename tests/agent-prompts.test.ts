@@ -26,6 +26,8 @@ describe("public agent prompts and skill markdown", () => {
     })
     expect(libPrompt).toContain("/tmp/MyClips/cases.json")
     expect(libPrompt).toContain("/tmp/MyClips/creators.json")
+    expect(libPrompt).toContain("/tmp/MyClips/redclipper.db")
+    expect(libPrompt).toContain("redclipper sql")
     expect(libPrompt).toContain("/tmp/MyClips/raw/")
     expect(libPrompt).toContain("主号 / 副号")
     expect(libPrompt).toContain("redclipper skill")
@@ -39,6 +41,7 @@ describe("public agent prompts and skill markdown", () => {
       githubRepo: "example/RedClipper"
     })
     expect(setupPrompt).toContain('bash "/Users/demo/ext/host/install.sh"')
+    expect(setupPrompt).toContain("install-from-release.sh")
     expect(setupPrompt).toContain("example/RedClipper")
     expect(setupPrompt).toContain("/Users/demo/ext/host/SKILL.md")
 

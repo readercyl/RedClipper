@@ -94,6 +94,7 @@ export interface BridgeConfig {
 
 export interface NativeBridgeStatus {
   connected: boolean
+  standalone?: boolean
   hostVersion?: string
   diskVersion?: string
   extensionId?: string
@@ -103,6 +104,9 @@ export interface NativeBridgeStatus {
   mode?: "workbench" | "folder"
   notesCount?: number
   creatorsCount?: number
+  standaloneNotesCount?: number
+  standaloneCreatorsCount?: number
+  dbPath?: string
   recent?: RecentClipItem[]
   error?: string
   installHint?: string

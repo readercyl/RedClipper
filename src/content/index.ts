@@ -447,7 +447,7 @@ class ActionBarManager {
       const [bridgeRes, lookupRes] = await Promise.all([bridgePromise, lookupPromise])
       if (this.currentKey !== keySnapshot || !this.shadow) return
 
-      if (bridgeRes?.ok && bridgeRes.data.connected) {
+      if (bridgeRes?.ok) {
         this.bridgeMetaLoadedAt = Date.now()
         if (
           Array.isArray(bridgeRes.data.availableScopes) &&
@@ -483,13 +483,17 @@ class ActionBarManager {
       if (this.currentKey !== keySnapshot || !this.shadow) return
       const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
       const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
-      if (bridgeRes?.ok && bridgeRes.data.connected) {
+      if (bridgeRes?.ok && (bridgeRes.data.connected || bridgeRes.data.standalone)) {
         this.bridgeMetaLoadedAt = Date.now()
         if (sub) {
           const total = (bridgeRes.data.notesCount ?? 0) + (bridgeRes.data.creatorsCount ?? 0)
           sub.className = "rc-dock-sub ok"
-          sub.textContent =
-            bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连本地库 · ${total} 条`
+          if (bridgeRes.data.connected) {
+            sub.textContent =
+              bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连本地库 · ${total} 条`
+          } else {
+            sub.textContent = `独立模式 · ${total} 条`
+          }
         }
         if (recentBox) {
           const items = (bridgeRes.data.recent || []).slice(0, 3) as RecentClipItem[]
@@ -507,7 +511,7 @@ class ActionBarManager {
         }
       } else if (sub) {
         sub.className = "rc-dock-sub"
-        sub.textContent = "未连本机（点开设置检查）"
+        sub.textContent = "独立模式（点开查看）"
       }
     } catch {
       // Ignore transient errors
@@ -851,7 +855,8 @@ class ActionBarManager {
         const res = await executeSaveAction({ scope: saveScope })
         const verb = res.action === "added" ? "已新增入库" : "已更新入库"
         this.applyLibraryState(true, res.accountScope)
-        this.setStatus(`${verb}（${res.accountScope}）`, "ok")
+        const locTag = res.storage === "browser" ? "浏览器本地" : res.accountScope
+        this.setStatus(`${verb}（${locTag}）`, "ok")
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : "采集失败", "err")
       } finally {

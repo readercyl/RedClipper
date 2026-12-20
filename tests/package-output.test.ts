@@ -42,6 +42,7 @@ describe("package output verification", () => {
     expect(entries).toContain("options/index.html")
     expect(entries).toContain("host/redclipper.py")
     expect(entries).toContain("host/install.sh")
+    expect(entries).toContain("host/install.ps1")
     expect(entries).toContain("host/SKILL.md")
     expect(entries.some((e) => e.endsWith(".DS_Store"))).toBe(false)
   })

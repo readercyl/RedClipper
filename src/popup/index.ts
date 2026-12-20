@@ -148,6 +148,9 @@ async function init(): Promise<void> {
   const pill = el("#bridge-pill")
   const footDir = el("#foot-dir")
   const bridgeConnected = Boolean(bridgeRes?.ok && bridgeRes.data.connected)
+  if (bridgeRes?.ok && Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
+    renderScopeSegment(bridgeRes.data.availableScopes)
+  }
   if (bridgeConnected && bridgeRes?.ok) {
     const modeLabel = bridgeRes.data.mode === "workbench" ? "已连工作台" : "已连本地库"
     pill.textContent = modeLabel
@@ -156,9 +159,6 @@ async function init(): Promise<void> {
     const shortDir = formatCompactPath(dirPath)
     footDir.title = dirPath
     footDir.innerHTML = `${iconFolder(12)} <span>保存目录：${escHtml(shortDir)}</span>`
-    if (Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
-      renderScopeSegment(bridgeRes.data.availableScopes)
-    }
     const cfgScope = bridgeRes.data.config?.default_scope
     if (cfgScope && !scopeManual && !hasExistingScope) {
       setSelectedScope(cfgScope)
@@ -169,9 +169,12 @@ async function init(): Promise<void> {
       el("#disk-reload-text").textContent = `磁盘已升级至 v${bridgeRes.data.diskVersion}，需重载生效`
     }
   } else {
-    pill.textContent = "未连本机"
-    pill.className = "pill warn"
-    footDir.textContent = "未连接本机服务，点右上角设置可查看连接方式"
+    const localTotal = bridgeRes?.ok
+      ? (bridgeRes.data.notesCount ?? 0) + (bridgeRes.data.creatorsCount ?? 0)
+      : 0
+    pill.textContent = "独立模式"
+    pill.className = "pill ok"
+    footDir.innerHTML = `${iconFolder(12)} <span>浏览器独立存储（已存 ${localTotal} 条）· 点右上角设置可导出</span>`
   }
 
   if (recentRes?.ok) {
@@ -222,26 +225,24 @@ async function init(): Promise<void> {
       copyBtn.innerHTML = `${iconCopy(14)}<span>复制笔记信息</span>`
     }
 
-    if (bridgeConnected) {
-      const lookupRes = (await chrome.runtime.sendMessage({
-        type: "LOOKUP_ITEM",
-        kind: s.kind,
-        id: s.id,
-        url: s.url || tabUrl
-      })) as BridgeResponse<LookupItemResult>
-      if (lookupRes?.ok && lookupRes.data) {
-        setSaveState(lookupRes.data.exists, lookupRes.data.accountScope)
-        if (lookupRes.data.exists) {
-          const scope = lookupRes.data.accountScope
-          if (!scopeManual && scope && availableScopes.includes(scope)) {
-            hasExistingScope = true
-            setSelectedScope(scope)
-          }
-          if (s.kind === "note") {
-            adChk.checked = Boolean(lookupRes.data.isAdSample)
-            brandInput.value = lookupRes.data.brandName || ""
-            brandInput.hidden = !adChk.checked
-          }
+    const lookupRes = (await chrome.runtime.sendMessage({
+      type: "LOOKUP_ITEM",
+      kind: s.kind,
+      id: s.id,
+      url: s.url || tabUrl
+    })) as BridgeResponse<LookupItemResult>
+    if (lookupRes?.ok && lookupRes.data) {
+      setSaveState(lookupRes.data.exists, lookupRes.data.accountScope)
+      if (lookupRes.data.exists) {
+        const scope = lookupRes.data.accountScope
+        if (!scopeManual && scope && availableScopes.includes(scope)) {
+          hasExistingScope = true
+          setSelectedScope(scope)
+        }
+        if (s.kind === "note") {
+          adChk.checked = Boolean(lookupRes.data.isAdSample)
+          brandInput.value = lookupRes.data.brandName || ""
+          brandInput.hidden = !adChk.checked
         }
       }
     }
@@ -268,7 +269,8 @@ async function init(): Promise<void> {
       if (!res?.ok) throw new Error(res?.error || "入库失败")
       const verb = res.data.action === "added" ? "已新增入库" : "已更新入库"
       setSaveState(true, res.data.accountScope)
-      setStatus(`${verb}（${res.data.accountScope}）`, "ok")
+      const locNote = res.data.storage === "browser" ? "浏览器独立库" : res.data.accountScope
+      setStatus(`${verb}（${locNote}）`, "ok")
       renderRecent(res.data.recent || [])
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "入库失败", "err")

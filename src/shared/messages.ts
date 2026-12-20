@@ -32,6 +32,10 @@ export type BackgroundRequest =
   | { type: "RELOAD_EXTENSION" }
   | { type: "GET_RECENT_CLIPS" }
   | { type: "OPEN_OPTIONS" }
+  | { type: "SET_STANDALONE_SCOPES"; scopes: string[] }
+  | { type: "EXPORT_STANDALONE" }
+  | { type: "CLEAR_STANDALONE" }
+  | { type: "SYNC_STANDALONE_TO_BRIDGE" }
 
 export type ContentRequest =
   | { type: "GET_PAGE_SUMMARY" }
@@ -58,6 +62,7 @@ export interface SaveClipResult {
   accountScope: string
   dataDir: string
   rawPath?: string
+  storage?: "bridge" | "browser"
   recent: RecentClipItem[]
 }
 

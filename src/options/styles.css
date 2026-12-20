@@ -153,8 +153,38 @@ main {
   margin-bottom: 16px;
 }
 
-.guide-box[hidden] {
+.guide-box[hidden],
+.standalone-box[hidden] {
   display: none;
+}
+
+.standalone-box {
+  background: #faf9f6;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+
+.standalone-summary {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.standalone-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.standalone-actions .button {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
 }
 
 .guide-title {
