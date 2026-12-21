@@ -1,3 +1,9 @@
+import {
+  AGENT_SKILL_MARKDOWN,
+  type AgentPromptScenario,
+  buildAgentPrompt,
+  buildInstallCommand
+} from "../shared/agent-prompts"
 import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, NOTE_COLUMNS } from "../shared/fields"
 import type { ApplyUpdateResult, BridgeResponse } from "../shared/messages"
 import { loadPreferences, savePreferences } from "../shared/prefs"
@@ -26,11 +32,114 @@ const el = <T extends HTMLElement>(sel: string): T => {
 let currentPrefs: ExtensionPreferences
 let pendingUpdate: UpdateInfo | null = null
 let bridgeConnected = false
+let standaloneTotal = 0
 let detectedBrowserDir = ""
+let currentDataMode: "workbench" | "folder" = "folder"
+let currentDbPath = ""
+let currentScopes: string[] = ["默认分组"]
+let activeAgentScenario: AgentPromptScenario = "clipboard"
+let agentTabManuallySelected = false
+let foldAutoSynced = false
+
+function parseCustomScopesInput(raw: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of raw.split(/[,，\n]+/)) {
+    const clean = part.trim().slice(0, 40)
+    if (!clean || clean === "auto" || clean === "自动" || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (out.length >= 12) break
+  }
+  return out
+}
+
+function setActiveAgentTab(scenario: AgentPromptScenario): void {
+  activeAgentScenario = scenario
+  document.querySelectorAll<HTMLButtonElement>(".agent-tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.atab === scenario)
+  })
+  updateAgentPromptPreview()
+}
+
+function syncOptionalSections(): void {
+  const libActive = bridgeConnected || standaloneTotal > 0
+  if (!foldAutoSynced) {
+    foldAutoSynced = true
+    ;(el("#library-fold") as HTMLDetailsElement).open = libActive
+  }
+  if (!agentTabManuallySelected) {
+    setActiveAgentTab(libActive ? "library" : "clipboard")
+  }
+}
+
+function updateAgentPromptPreview(): void {
+  const preview = el<HTMLTextAreaElement>("#agent-prompt-preview")
+  const dataDirVal = el<HTMLInputElement>("#data-dir").value.trim()
+  const rawDirVal = el<HTMLInputElement>("#raw-dir").value.trim()
+  const installDirVal = el<HTMLInputElement>("#install-dir").value.trim() || detectedBrowserDir
+  const githubRepoVal = el<HTMLInputElement>("#github-repo").value.trim()
+  const customInput = el<HTMLInputElement>("#custom-scopes").value.trim()
+  const previewScopes = customInput ? parseCustomScopesInput(customInput) : currentScopes
+
+  preview.value = buildAgentPrompt(activeAgentScenario, {
+    connected: bridgeConnected,
+    mode: currentDataMode,
+    dataDir: dataDirVal || undefined,
+    rawDir: rawDirVal || undefined,
+    dbPath: currentDbPath || undefined,
+    installDir: installDirVal || undefined,
+    scopes: previewScopes,
+    githubRepo: githubRepoVal || undefined
+  })
+}
+
+function triggerDownload(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function updateStandaloneBox(params: {
+  connected: boolean
+  notesCount: number
+  creatorsCount: number
+}): void {
+  const box = el("#standalone-box")
+  const total = params.notesCount + params.creatorsCount
+  const showBox = total > 0
+  box.hidden = !showBox
+  if (!showBox) return
+
+  const summary = el("#standalone-summary")
+  const syncBtn = el<HTMLButtonElement>("#sync-standalone-btn")
+  const jsonBtn = el<HTMLButtonElement>("#export-standalone-json")
+  const nCsvBtn = el<HTMLButtonElement>("#export-standalone-notes-csv")
+  const cCsvBtn = el<HTMLButtonElement>("#export-standalone-creators-csv")
+  const clearBtn = el<HTMLButtonElement>("#clear-standalone-btn")
+
+  if (params.connected) {
+    summary.textContent = `检测到此前浏览器独立模式暂存了 ${params.notesCount} 条笔记 / ${params.creatorsCount} 位博主，可一键同步到本地数据库：`
+    syncBtn.hidden = total === 0
+  } else {
+    summary.textContent = `浏览器内已保存：笔记 ${params.notesCount} 条 / 博主 ${params.creatorsCount} 位（无需安装即可直接导出或清空）`
+    syncBtn.hidden = true
+  }
+  jsonBtn.disabled = total === 0
+  nCsvBtn.disabled = params.notesCount === 0
+  cCsvBtn.disabled = params.creatorsCount === 0
+  clearBtn.disabled = total === 0
+}
 
 function renderScopeOptions(scopes: string[], selected: string): void {
   const select = el<HTMLSelectElement>("#default-scope")
-  const list = scopes.length ? scopes : ["青城 AI", "青城 AIGC"]
+  const list = scopes.length ? scopes : ["默认分组"]
   select.innerHTML = [
     `<option value="auto">自动判断（推荐）</option>`,
     ...list.map((sc) => `<option value="${sc.replace(/"/g, "&quot;")}">${sc.replace(/</g, "&lt;")}</option>`)
@@ -85,19 +194,47 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
 
   if (res?.ok && res.data.connected && res.data.config) {
     bridgeConnected = true
+    standaloneTotal = (res.data.standaloneNotesCount ?? 0) + (res.data.standaloneCreatorsCount ?? 0)
     guide.hidden = true
     const cfg = res.data.config
     currentPrefs = await loadPreferences()
     applyCopyPrefsToForm(currentPrefs)
-    const availScopes = res.data.availableScopes || ["青城 AI", "青城 AIGC"]
+    currentDataMode = res.data.mode || "folder"
+    const availScopes = res.data.availableScopes?.length ? res.data.availableScopes : ["默认分组"]
+    currentScopes = availScopes
     renderScopeOptions(availScopes, cfg.default_scope || currentPrefs.defaultScope)
-    const modeName = res.data.mode === "workbench" ? "已连接工作台" : "本地目录模式"
+    const customScopesEl = el<HTMLInputElement>("#custom-scopes")
+    customScopesEl.value = Array.isArray(cfg.available_scopes) ? cfg.available_scopes.join(", ") : ""
+    const scopeHint = el("#scope-mode-hint")
+    if (currentDataMode === "workbench") {
+      scopeHint.textContent = `当前已对接工作台，默认分组为 ${availScopes.join(" / ")}（可按需在此追加自定义分组）。`
+      scopeHint.hidden = false
+    } else {
+      scopeHint.hidden = true
+    }
+    const dbHint = el("#db-path-hint")
+    currentDbPath = res.data.dbPath || ""
+    if (res.data.dbPath) {
+      dbHint.textContent = `本地 SQLite 数据库：${res.data.dbPath}（随写入自动同步，支持 redclipper sql 只读查询）`
+      dbHint.hidden = false
+    } else {
+      dbHint.hidden = true
+    }
+    const modeName = currentDataMode === "workbench" ? "已连接工作台" : "已连本地对标库"
     badge.textContent = `${modeName} · 笔记 ${res.data.notesCount ?? 0} / 博主 ${res.data.creatorsCount ?? 0}`
+    updateStandaloneBox({
+      connected: true,
+      notesCount: res.data.standaloneNotesCount ?? 0,
+      creatorsCount: res.data.standaloneCreatorsCount ?? 0
+    })
+    syncOptionalSections()
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
+    el<HTMLInputElement>("#github-repo").value = cfg.github_repo || "readercyl/RedClipper"
     el<HTMLInputElement>("#save-raw").checked = cfg.save_raw !== false
     detectedBrowserDir = res.data.browserInstallDir || ""
+    el("#install-cmd").textContent = buildInstallCommand(cfg.install_dir || detectedBrowserDir)
     if (detectedBrowserDir && cfg.install_dir !== detectedBrowserDir) {
       alignBtn.hidden = false
       installLine.textContent = "当前保存的扩展目录与浏览器加载位置不一致，建议点上方「一键对齐扩展目录」。"
@@ -118,17 +255,33 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     } else {
       reloadBtn.hidden = true
     }
+    updateAgentPromptPreview()
     setStatus("#bridge-status", "连接正常", "ok")
     return res.data
   } else {
     bridgeConnected = false
     detectedBrowserDir = ""
+    currentDataMode = "folder"
+    currentDbPath = ""
+    const availScopes = res?.ok && res.data.availableScopes?.length ? res.data.availableScopes : ["默认分组"]
+    currentScopes = availScopes
+    renderScopeOptions(availScopes, currentPrefs.defaultScope)
+    el<HTMLInputElement>("#custom-scopes").value =
+      availScopes.length === 1 && availScopes[0] === "默认分组" ? "" : availScopes.join(", ")
+    el("#scope-mode-hint").hidden = true
+    el("#db-path-hint").hidden = true
     alignBtn.hidden = true
     reloadBtn.hidden = true
-    badge.textContent = "未连接本机服务"
+    const sNotes = res?.ok ? res.data.standaloneNotesCount ?? res.data.notesCount ?? 0 : 0
+    const sCreators = res?.ok ? res.data.standaloneCreatorsCount ?? res.data.creatorsCount ?? 0 : 0
+    standaloneTotal = sNotes + sCreators
+    badge.textContent =
+      standaloneTotal > 0 ? `浏览器暂存 · 笔记 ${sNotes} / 博主 ${sCreators}` : "未连接本地库"
     guide.hidden = false
-    const errMsg = res && !res.ok ? res.error : res?.data?.error || "未安装本机连接服务"
-    setStatus("#bridge-status", errMsg, "err")
+    updateStandaloneBox({ connected: false, notesCount: sNotes, creatorsCount: sCreators })
+    syncOptionalSections()
+    updateAgentPromptPreview()
+    setStatus("#bridge-status", "", "")
     return null
   }
 }
@@ -185,8 +338,89 @@ async function init(): Promise<void> {
     setStatus("#bridge-status", "安装命令已复制", "ok")
   })
 
+  for (const inputSel of ["#data-dir", "#raw-dir", "#install-dir", "#github-repo"]) {
+    el(inputSel).addEventListener("input", () => updateAgentPromptPreview())
+  }
+  el("#custom-scopes").addEventListener("input", () => {
+    const rawCustom = el<HTMLInputElement>("#custom-scopes").value.trim()
+    const liveScopes = rawCustom ? parseCustomScopesInput(rawCustom) : currentScopes
+    renderScopeOptions(liveScopes, el<HTMLSelectElement>("#default-scope").value)
+    updateAgentPromptPreview()
+  })
+
+  document.querySelectorAll<HTMLButtonElement>(".agent-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      agentTabManuallySelected = true
+      setActiveAgentTab((btn.dataset.atab || "clipboard") as AgentPromptScenario)
+    })
+  })
+
+  el("#copy-agent-prompt").addEventListener("click", async () => {
+    const text = el<HTMLTextAreaElement>("#agent-prompt-preview").value
+    await navigator.clipboard.writeText(text)
+    setStatus("#agent-status", "已复制提示词", "ok")
+  })
+
+  el("#copy-agent-skill").addEventListener("click", async () => {
+    await navigator.clipboard.writeText(AGENT_SKILL_MARKDOWN)
+    setStatus("#agent-status", "已复制 SKILL.md", "ok")
+  })
+
   el("#recheck-bridge").addEventListener("click", () => {
     void refreshBridge()
+  })
+
+  el("#sync-standalone-btn").addEventListener("click", async () => {
+    setStatus("#bridge-status", "正在将浏览器暂存记录同步到本地数据库…")
+    const res = (await chrome.runtime.sendMessage({
+      type: "SYNC_STANDALONE_TO_BRIDGE"
+    })) as BridgeResponse<{ synced_notes: number; synced_creators: number }>
+    if (!res?.ok) {
+      setStatus("#bridge-status", res?.error || "同步失败", "err")
+      return
+    }
+    await refreshBridge()
+    setStatus(
+      "#bridge-status",
+      `已同步 ${res.data.synced_notes} 条笔记与 ${res.data.synced_creators} 位博主到本地数据库`,
+      "ok"
+    )
+  })
+
+  el("#export-standalone-json").addEventListener("click", async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "EXPORT_STANDALONE" })) as BridgeResponse<{
+      notes: unknown[]
+      creators: unknown[]
+    }>
+    if (!res?.ok) return
+    const payload = JSON.stringify({ notes: res.data.notes, creators: res.data.creators }, null, 2)
+    triggerDownload(`redclipper-browser-export-${Date.now()}.json`, payload, "application/json;charset=utf-8")
+    setStatus("#bridge-status", "已导出浏览器存储 JSON", "ok")
+  })
+
+  el("#export-standalone-notes-csv").addEventListener("click", async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "EXPORT_STANDALONE" })) as BridgeResponse<{
+      notesCsv: string
+    }>
+    if (!res?.ok) return
+    triggerDownload(`redclipper-notes-${Date.now()}.csv`, res.data.notesCsv, "text/csv;charset=utf-8")
+    setStatus("#bridge-status", "已导出笔记 CSV", "ok")
+  })
+
+  el("#export-standalone-creators-csv").addEventListener("click", async () => {
+    const res = (await chrome.runtime.sendMessage({ type: "EXPORT_STANDALONE" })) as BridgeResponse<{
+      creatorsCsv: string
+    }>
+    if (!res?.ok) return
+    triggerDownload(`redclipper-creators-${Date.now()}.csv`, res.data.creatorsCsv, "text/csv;charset=utf-8")
+    setStatus("#bridge-status", "已导出博主 CSV", "ok")
+  })
+
+  el("#clear-standalone-btn").addEventListener("click", async () => {
+    if (!window.confirm("确定清空浏览器内暂存的采集记录吗？该操作不可恢复。")) return
+    await chrome.runtime.sendMessage({ type: "CLEAR_STANDALONE" })
+    await refreshBridge()
+    setStatus("#bridge-status", "已清空浏览器暂存记录", "ok")
   })
 
   el("#align-browser-dir").addEventListener("click", async () => {
@@ -206,6 +440,7 @@ async function init(): Promise<void> {
 
   el("#save-bridge-config").addEventListener("click", async () => {
     const defaultScope = el<HTMLSelectElement>("#default-scope").value as AccountScopeChoice
+    const customScopes = parseCustomScopesInput(el<HTMLInputElement>("#custom-scopes").value)
     currentPrefs = await savePreferences({
       ...currentPrefs,
       defaultScope,
@@ -213,13 +448,17 @@ async function init(): Promise<void> {
     })
 
     if (!bridgeConnected) {
-      setStatus("#bridge-status", "已保存扩展设置；连接本机服务后可保存本地目录", "ok")
+      await chrome.runtime.sendMessage({ type: "SET_STANDALONE_SCOPES", scopes: customScopes })
+      await refreshBridge()
+      setStatus("#bridge-status", "已保存独立模式分组与扩展设置", "ok")
       return
     }
     const patch: Partial<BridgeConfig> = {
       data_dir: el<HTMLInputElement>("#data-dir").value.trim(),
       install_dir: el<HTMLInputElement>("#install-dir").value.trim(),
       raw_dir: el<HTMLInputElement>("#raw-dir").value.trim(),
+      github_repo: el<HTMLInputElement>("#github-repo").value.trim() || "readercyl/RedClipper",
+      available_scopes: customScopes,
       save_raw: el<HTMLInputElement>("#save-raw").checked,
       default_scope: defaultScope,
       preferences: {
@@ -239,10 +478,10 @@ async function init(): Promise<void> {
     setStatus("#bridge-status", "设置与保存目录已更新", "ok")
   })
 
-  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>(".tab-btn:not(.agent-tab-btn)").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.ftab
-      document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((b) => {
+      document.querySelectorAll<HTMLButtonElement>(".tab-btn:not(.agent-tab-btn)").forEach((b) => {
         b.classList.toggle("active", b === btn)
       })
       el("#note-fields-grid").hidden = target !== "note"

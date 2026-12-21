@@ -244,6 +244,11 @@ body {
   margin-bottom: 8px;
 }
 
+.control-row[hidden],
+.ad-row[hidden] {
+  display: none;
+}
+
 .label {
   font-size: 12px;
   color: var(--muted);
@@ -305,6 +310,10 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+
+.recent-card[hidden] {
+  display: none;
 }
 
 .btn {

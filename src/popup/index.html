@@ -21,7 +21,7 @@
           </span>
           <div>
             <h1>RedClipper</h1>
-            <p>小红书对标采集</p>
+            <p>小红书笔记与博主采集</p>
           </div>
         </div>
         <div class="top-right">
@@ -52,12 +52,11 @@
         <p id="page-sub" class="page-sub"></p>
 
         <div id="collect-controls" hidden>
-          <div class="control-row">
-            <span class="label">归属账号</span>
+          <div id="scope-row" class="control-row" hidden>
+            <span class="label">归属分组</span>
             <div class="seg" id="scope-seg">
               <button type="button" data-scope="auto" class="active">自动</button>
-              <button type="button" data-scope="青城 AI">青城 AI</button>
-              <button type="button" data-scope="青城 AIGC">青城 AIGC</button>
+              <button type="button" data-scope="默认分组">默认分组</button>
             </div>
           </div>
 
@@ -69,7 +68,7 @@
             <input id="brand-name" class="mini-input" type="text" placeholder="品牌名（选填）" maxlength="60" hidden />
           </div>
 
-          <div class="btn-pair">
+          <div id="btn-pair" class="btn-pair">
             <button id="btn-save" class="btn btn-primary" type="button">入对标库</button>
             <button id="btn-copy" class="btn" type="button">复制信息</button>
           </div>
@@ -78,7 +77,7 @@
         <p id="action-status" class="status" role="status"></p>
       </section>
 
-      <section class="card recent-card">
+      <section id="recent-card" class="card recent-card" hidden>
         <div class="card-head">
           <span class="section-title">最近采集</span>
           <span id="recent-count" class="mono-quiet">0 条</span>
@@ -87,7 +86,7 @@
       </section>
 
       <footer class="foot">
-        <span id="foot-dir" class="foot-dir">保存目录：未连接本机服务</span>
+        <span id="foot-dir" class="foot-dir">点一下即可复制 · 设置可接 AI 或本地库</span>
       </footer>
     </div>
     <script src="index.js"></script>

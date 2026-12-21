@@ -18,16 +18,19 @@ const el = <T extends HTMLElement>(sel: string): T => {
 
 let activeTabId: number | undefined
 let selectedScope: AccountScopeChoice = "auto"
-let availableScopes: string[] = ["青城 AI", "青城 AIGC"]
+let availableScopes: string[] = ["默认分组"]
 let scopeManual = false
 let hasExistingScope = false
+let isLibraryActive = false
 
 function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
 }
 
 function renderScopeSegment(scopes: string[]): void {
-  availableScopes = scopes.length ? scopes : ["青城 AI", "青城 AIGC"]
+  availableScopes = scopes.length ? scopes : ["默认分组"]
+  const row = el("#scope-row")
+  row.hidden = availableScopes.length <= 1
   const seg = el("#scope-seg")
   seg.innerHTML = [
     `<button type="button" data-scope="auto">自动</button>`,
@@ -55,7 +58,8 @@ function setSaveState(exists: boolean, accountScope?: string): void {
   libBadge.hidden = false
   if (exists) {
     libBadge.className = "tag lib in"
-    libBadge.textContent = accountScope ? `已在库 · ${accountScope}` : "已在库"
+    const showScope = accountScope && !(availableScopes.length <= 1 && accountScope === "默认分组")
+    libBadge.textContent = showScope ? `已在库 · ${accountScope}` : "已在库"
     saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>更新对标</span>`
   } else {
     libBadge.className = "tag lib out"
@@ -131,6 +135,7 @@ async function init(): Promise<void> {
 
   const saveBtn = el<HTMLButtonElement>("#btn-save")
   const copyBtn = el<HTMLButtonElement>("#btn-copy")
+  const recentCard = el("#recent-card")
   saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>入对标库</span>`
   copyBtn.innerHTML = `${iconCopy(14)}<span>复制信息</span>`
 
@@ -145,17 +150,34 @@ async function init(): Promise<void> {
   const pill = el("#bridge-pill")
   const footDir = el("#foot-dir")
   const bridgeConnected = Boolean(bridgeRes?.ok && bridgeRes.data.connected)
-  if (bridgeConnected && bridgeRes?.ok) {
-    const modeLabel = bridgeRes.data.mode === "workbench" ? "已连工作台" : "已连目录"
+  const localTotal = bridgeRes?.ok
+    ? (bridgeRes.data.standaloneNotesCount ?? (bridgeConnected ? 0 : bridgeRes.data.notesCount ?? 0)) +
+      (bridgeRes.data.standaloneCreatorsCount ?? (bridgeConnected ? 0 : bridgeRes.data.creatorsCount ?? 0))
+    : 0
+  isLibraryActive = bridgeConnected || localTotal > 0
+
+  if (bridgeRes?.ok && Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
+    renderScopeSegment(bridgeRes.data.availableScopes)
+  }
+
+  saveBtn.className = isLibraryActive ? "btn btn-primary" : "btn"
+  copyBtn.className = isLibraryActive ? "btn" : "btn btn-primary"
+  if (!isLibraryActive) {
+    saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>暂存</span>`
+    pill.textContent = "轻量可用"
+    pill.className = "pill"
+    footDir.innerHTML = `${iconCopy(12)} <span>点一下即可复制 · 设置可接 AI 或本地库</span>`
+    el("#page-lib-badge").hidden = true
+    el("#scope-row").hidden = true
+    el("#ad-row").hidden = true
+  } else if (bridgeConnected && bridgeRes?.ok) {
+    const modeLabel = bridgeRes.data.mode === "workbench" ? "已连工作台" : "已连本地库"
     pill.textContent = modeLabel
     pill.className = "pill ok"
     const dirPath = bridgeRes.data.config?.data_dir || ""
     const shortDir = formatCompactPath(dirPath)
     footDir.title = dirPath
     footDir.innerHTML = `${iconFolder(12)} <span>保存目录：${escHtml(shortDir)}</span>`
-    if (Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
-      renderScopeSegment(bridgeRes.data.availableScopes)
-    }
     const cfgScope = bridgeRes.data.config?.default_scope
     if (cfgScope && !scopeManual && !hasExistingScope) {
       setSelectedScope(cfgScope)
@@ -166,19 +188,21 @@ async function init(): Promise<void> {
       el("#disk-reload-text").textContent = `磁盘已升级至 v${bridgeRes.data.diskVersion}，需重载生效`
     }
   } else {
-    pill.textContent = "未连本机"
-    pill.className = "pill warn"
-    footDir.textContent = "未连接本机服务，点右上角设置可查看连接方式"
+    pill.textContent = `已存 ${localTotal} 条`
+    pill.className = "pill ok"
+    footDir.innerHTML = `${iconFolder(12)} <span>浏览器本地暂存（已存 ${localTotal} 条）· 设置可导出</span>`
   }
 
-  if (recentRes?.ok) {
-    renderRecent(recentRes.data.recent || [])
-    if (recentRes.data.update) {
-      el("#update-banner").hidden = false
-      el("#update-text").textContent = `发现新版本 v${recentRes.data.update.version}`
-    }
-  } else if (bridgeRes?.ok && Array.isArray(bridgeRes.data.recent)) {
-    renderRecent(bridgeRes.data.recent)
+  const recentItems = recentRes?.ok
+    ? recentRes.data.recent || []
+    : bridgeRes?.ok && Array.isArray(bridgeRes.data.recent)
+      ? bridgeRes.data.recent
+      : []
+  recentCard.hidden = recentItems.length === 0
+  if (recentItems.length > 0) renderRecent(recentItems)
+  if (recentRes?.ok && recentRes.data.update) {
+    el("#update-banner").hidden = false
+    el("#update-text").textContent = `发现新版本 v${recentRes.data.update.version}`
   }
 
   const tab = tabs[0]
@@ -188,7 +212,7 @@ async function init(): Promise<void> {
   if (!activeTabId || !isXhs) {
     el("#page-kind-tag").textContent = "非小红书页"
     el("#page-title").textContent = "当前标签页不是小红书"
-    el("#page-sub").textContent = "打开任意小红书笔记详情或博主主页即可一键采集。"
+    el("#page-sub").textContent = "打开任意小红书笔记详情或博主主页即可一键复制。"
     return
   }
 
@@ -210,16 +234,16 @@ async function init(): Promise<void> {
     el("#page-kind-tag").className = "tag xhs"
     el("#page-id-text").textContent = s.id
     el("#page-title").textContent = s.title || (s.kind === "note" ? "小红书笔记" : "小红书博主")
-    el("#page-sub").textContent = s.ready ? s.subtitle : s.error || "可尝试点击采集"
+    el("#page-sub").textContent = s.ready ? s.subtitle : s.error || "可尝试点击提取"
     el("#collect-controls").hidden = false
-    el("#ad-row").hidden = s.kind !== "note"
+    el("#ad-row").hidden = !isLibraryActive || s.kind !== "note"
     if (s.kind === "creator") {
       copyBtn.innerHTML = `${iconCopy(14)}<span>复制博主信息</span>`
     } else {
       copyBtn.innerHTML = `${iconCopy(14)}<span>复制笔记信息</span>`
     }
 
-    if (bridgeConnected) {
+    if (isLibraryActive) {
       const lookupRes = (await chrome.runtime.sendMessage({
         type: "LOOKUP_ITEM",
         kind: s.kind,
@@ -263,10 +287,13 @@ async function init(): Promise<void> {
         brandName: brandInput.value.trim()
       })) as BridgeResponse<SaveClipResult>
       if (!res?.ok) throw new Error(res?.error || "入库失败")
-      const verb = res.data.action === "added" ? "已新增入库" : "已更新入库"
+      const verb = res.data.action === "added" ? (res.data.storage === "browser" ? "已暂存" : "已新增入库") : "已更新"
       setSaveState(true, res.data.accountScope)
-      setStatus(`${verb}（${res.data.accountScope}）`, "ok")
-      renderRecent(res.data.recent || [])
+      const locNote = res.data.storage === "browser" ? "浏览器本地" : res.data.accountScope
+      setStatus(`${verb}（${locNote}）`, "ok")
+      const nextRecent = res.data.recent || []
+      recentCard.hidden = nextRecent.length === 0
+      renderRecent(nextRecent)
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "入库失败", "err")
     } finally {

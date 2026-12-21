@@ -203,6 +203,7 @@ async function executeCopyAction(params: {
 
 const SHADOW_CSS = `
   :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; }
+  [hidden] { display: none !important; }
   .rc-wrap { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px; border-radius: 12px; background: rgba(255,255,255,0.98); backdrop-filter: blur(8px); border: 1px solid rgba(23,24,28,0.11); box-shadow: 0 6px 20px rgba(23,24,28,0.10), 0 1px 3px rgba(23,24,28,0.05); color: #17181C; font-size: 11px; line-height: 1.3; box-sizing: border-box; flex-wrap: nowrap; white-space: nowrap; }
   .rc-wrap.floating { position: fixed; top: 12px; right: 20px; z-index: 2147483640; max-width: calc(100vw - 32px); box-shadow: 0 6px 20px rgba(23,24,28,0.11), 0 1px 3px rgba(23,24,28,0.05); }
   .rc-wrap.collapsed { padding: 6px 10px; border-radius: 10px; cursor: pointer; }
@@ -241,6 +242,8 @@ const SHADOW_CSS = `
   .rc-btn:disabled { opacity: 0.6; cursor: not-allowed; }
   .rc-btn-primary { background: #E8354D; border-color: #E8354D; color: #ffffff; }
   .rc-btn-primary:hover { background: #D42941; border-color: #D42941; }
+  .rc-btn-primary.rc-split-arrow { border-left: 1px solid rgba(255,255,255,0.28); }
+  .rc-btn-primary.rc-split-arrow:hover { border-left-color: rgba(255,255,255,0.34); }
   .rc-split { position: relative; display: inline-flex; }
   .rc-split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
   .rc-split-arrow { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 0 5px; }
@@ -259,7 +262,10 @@ const SHADOW_CSS = `
 `
 
 function shortScopeLabel(scope: string): string {
-  return scope === "auto" ? "自动" : scope.replace(/^青城\s*/, "") || scope
+  if (scope === "auto") return "自动"
+  const clean = scope.trim()
+  if (!clean) return "默认"
+  return clean.length > 7 ? `${clean.slice(0, 6)}…` : clean
 }
 
 function isEventInside(event: Event, targets: Array<EventTarget | null>): boolean {
@@ -283,7 +289,10 @@ class ActionBarManager {
   private hostEl: HTMLElement | null = null
   private shadow: ShadowRoot | null = null
   private selectedScope: AccountScopeChoice = "auto"
-  private availableScopes: string[] = ["青城 AI", "青城 AIGC"]
+  private availableScopes: string[] = ["默认分组"]
+  private lastBridgeConnected = false
+  private lastStandaloneTotal = 0
+  private libraryBadgeLoaded = false
   private scopeManual = false
   private existsInLib = false
   private dockOpen = false
@@ -301,6 +310,10 @@ class ActionBarManager {
         this.updateScopeButtons()
       }
     })
+  }
+
+  private get isLibraryActive(): boolean {
+    return this.lastBridgeConnected || this.lastStandaloneTotal > 0
   }
 
   public sync(): void {
@@ -340,6 +353,7 @@ class ActionBarManager {
     this.lastItemId = info.id
     this.scopeManual = false
     this.existsInLib = false
+    this.libraryBadgeLoaded = false
     this.mount(info.kind, anchor, info.id)
   }
 
@@ -357,13 +371,72 @@ class ActionBarManager {
 
   public onSavedExternal(kind: "note" | "creator", _id: string, accountScope: string): void {
     if (!this.shadow || !this.currentKey.startsWith(`${kind}:`)) return
+    if (!this.lastBridgeConnected) this.lastStandaloneTotal = Math.max(1, this.lastStandaloneTotal)
+    this.applySurfaceLayout()
     this.applyLibraryState(true, accountScope)
+  }
+
+  private applySurfaceLayout(): void {
+    if (!this.shadow) return
+    const libActive = this.isLibraryActive
+    if (this.currentMode === "dock") {
+      const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
+      const hint = this.shadow.querySelector("#rc-dock-hint") as HTMLElement | null
+      const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
+      const refreshBtn = this.shadow.querySelector("#rc-dock-refresh") as HTMLElement | null
+      if (!libActive) {
+        if (sub) {
+          sub.textContent = ""
+          sub.hidden = true
+        }
+        if (hint) hint.textContent = "打开笔记或博主主页，即可一键复制或暂存。"
+        if (recentBox) recentBox.hidden = true
+        if (refreshBtn) refreshBtn.hidden = true
+      } else {
+        if (sub) sub.hidden = false
+        if (hint) hint.textContent = "点开任意笔记详情或博主主页，右上角会自动显示操作条。"
+        if (recentBox) recentBox.hidden = false
+        if (refreshBtn) refreshBtn.hidden = false
+      }
+      return
+    }
+
+    const badge = this.shadow.querySelector("#rc-lib-badge") as HTMLElement | null
+    const scopeWrap = this.shadow.querySelector(".rc-scope-wrap") as HTMLElement | null
+    const saveBtn = this.shadow.querySelector("#rc-save-btn") as HTMLButtonElement | null
+    const saveText = this.shadow.querySelector("#rc-save-btn span") as HTMLElement | null
+    const copyBtn = this.shadow.querySelector("#rc-copy-btn") as HTMLButtonElement | null
+    const copyText = this.shadow.querySelector("#rc-copy-btn span") as HTMLElement | null
+    const menuBtn = this.shadow.querySelector("#rc-menu-btn") as HTMLButtonElement | null
+
+    if (badge) badge.hidden = !libActive || !this.libraryBadgeLoaded
+    if (scopeWrap) scopeWrap.hidden = !libActive || this.availableScopes.length <= 1
+    if (saveBtn) {
+      saveBtn.hidden = false
+      saveBtn.classList.toggle("rc-btn-primary", libActive)
+    }
+    if (saveText && !this.existsInLib) {
+      saveText.textContent = libActive ? "入对标库" : "暂存"
+    }
+    copyBtn?.classList.toggle("rc-btn-primary", !libActive)
+    menuBtn?.classList.toggle("rc-btn-primary", !libActive)
+    if (copyText) {
+      copyText.textContent = libActive ? "复制" : this.lastKind === "creator" ? "复制博主" : "复制笔记"
+    }
   }
 
   private renderScopeButtons(): void {
     if (!this.shadow) return
+    const wrap = this.shadow.querySelector(".rc-scope-wrap") as HTMLElement | null
+    const multiScope = this.availableScopes.length > 1
+    if (wrap) wrap.hidden = !this.isLibraryActive || !multiScope
     const menu = this.shadow.querySelector("#rc-scope-menu") as HTMLElement | null
     if (!menu) return
+    if (!multiScope) {
+      menu.classList.remove("open")
+      menu.innerHTML = ""
+      return
+    }
     menu.innerHTML = [
       `<button type="button" data-scope="auto" class="${this.selectedScope === "auto" ? "active" : ""}">自动判断</button>`,
       ...this.availableScopes.map(
@@ -397,11 +470,12 @@ class ActionBarManager {
   private applyLibraryState(exists: boolean, accountScope?: string): void {
     if (!this.shadow) return
     this.existsInLib = exists
+    this.libraryBadgeLoaded = true
     const badge = this.shadow.querySelector("#rc-lib-badge") as HTMLElement | null
     const saveBtn = this.shadow.querySelector("#rc-save-btn") as HTMLButtonElement | null
     const saveText = this.shadow.querySelector("#rc-save-btn span") as HTMLElement | null
     if (badge) {
-      badge.hidden = false
+      badge.hidden = !this.isLibraryActive
       badge.className = `rc-lib ${exists ? "in" : "out"}`
       badge.textContent = exists ? "已在库" : "未入库"
       badge.title = exists && accountScope ? `已在库 · ${accountScope}` : exists ? "已在库" : "尚未存入对标库"
@@ -423,34 +497,43 @@ class ActionBarManager {
     this.refreshInFlight = true
     try {
       const needBridgeMeta = Date.now() - this.bridgeMetaLoadedAt > 60000
-      const bridgePromise = needBridgeMeta
-        ? (chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>)
-        : Promise.resolve(null)
-      const lookupPromise = chrome.runtime.sendMessage({
+      if (needBridgeMeta) {
+        const bridgeRes = (await chrome.runtime.sendMessage({
+          type: "BRIDGE_STATUS"
+        })) as BridgeResponse<NativeBridgeStatus>
+        if (this.currentKey !== keySnapshot || !this.shadow) return
+        if (bridgeRes?.ok) {
+          this.bridgeMetaLoadedAt = Date.now()
+          this.lastBridgeConnected = Boolean(bridgeRes.data.connected)
+          this.lastStandaloneTotal =
+            (bridgeRes.data.standaloneNotesCount ?? (bridgeRes.data.connected ? 0 : bridgeRes.data.notesCount ?? 0)) +
+            (bridgeRes.data.standaloneCreatorsCount ?? (bridgeRes.data.connected ? 0 : bridgeRes.data.creatorsCount ?? 0))
+          if (
+            Array.isArray(bridgeRes.data.availableScopes) &&
+            bridgeRes.data.availableScopes.length &&
+            JSON.stringify(bridgeRes.data.availableScopes) !== JSON.stringify(this.availableScopes)
+          ) {
+            this.availableScopes = bridgeRes.data.availableScopes
+            this.renderScopeButtons()
+          }
+          const cfgScope = bridgeRes.data.config?.default_scope
+          if (cfgScope && !this.scopeManual && !this.existsInLib) {
+            this.selectedScope = cfgScope
+            this.updateScopeButtons()
+          }
+        }
+      }
+
+      this.applySurfaceLayout()
+      if (!this.isLibraryActive) return
+
+      const lookupRes = (await chrome.runtime.sendMessage({
         type: "LOOKUP_ITEM",
         kind,
         id: itemId,
         url: location.href
-      }) as Promise<BridgeResponse<LookupItemResult>>
-      const [bridgeRes, lookupRes] = await Promise.all([bridgePromise, lookupPromise])
+      })) as BridgeResponse<LookupItemResult>
       if (this.currentKey !== keySnapshot || !this.shadow) return
-
-      if (bridgeRes?.ok && bridgeRes.data.connected) {
-        this.bridgeMetaLoadedAt = Date.now()
-        if (
-          Array.isArray(bridgeRes.data.availableScopes) &&
-          bridgeRes.data.availableScopes.length &&
-          JSON.stringify(bridgeRes.data.availableScopes) !== JSON.stringify(this.availableScopes)
-        ) {
-          this.availableScopes = bridgeRes.data.availableScopes
-          this.renderScopeButtons()
-        }
-        const cfgScope = bridgeRes.data.config?.default_scope
-        if (cfgScope && !this.scopeManual && !this.existsInLib) {
-          this.selectedScope = cfgScope
-          this.updateScopeButtons()
-        }
-      }
       if (lookupRes?.ok && lookupRes.data) {
         this.applyLibraryState(lookupRes.data.exists, lookupRes.data.accountScope)
       }
@@ -469,15 +552,28 @@ class ActionBarManager {
         type: "BRIDGE_STATUS"
       })) as BridgeResponse<NativeBridgeStatus>
       if (this.currentKey !== keySnapshot || !this.shadow) return
+      if (bridgeRes?.ok) {
+        this.bridgeMetaLoadedAt = Date.now()
+        this.lastBridgeConnected = Boolean(bridgeRes.data.connected)
+        this.lastStandaloneTotal =
+          (bridgeRes.data.standaloneNotesCount ?? (bridgeRes.data.connected ? 0 : bridgeRes.data.notesCount ?? 0)) +
+          (bridgeRes.data.standaloneCreatorsCount ?? (bridgeRes.data.connected ? 0 : bridgeRes.data.creatorsCount ?? 0))
+      }
+      this.applySurfaceLayout()
+      if (!this.isLibraryActive) return
+
       const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
       const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
-      if (bridgeRes?.ok && bridgeRes.data.connected) {
-        this.bridgeMetaLoadedAt = Date.now()
+      if (bridgeRes?.ok && (bridgeRes.data.connected || bridgeRes.data.standalone)) {
         if (sub) {
           const total = (bridgeRes.data.notesCount ?? 0) + (bridgeRes.data.creatorsCount ?? 0)
           sub.className = "rc-dock-sub ok"
-          sub.textContent =
-            bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连目录 · ${total} 条`
+          if (bridgeRes.data.connected) {
+            sub.textContent =
+              bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连本地库 · ${total} 条`
+          } else {
+            sub.textContent = `本地暂存 · ${total} 条`
+          }
         }
         if (recentBox) {
           const items = (bridgeRes.data.recent || []).slice(0, 3) as RecentClipItem[]
@@ -491,11 +587,8 @@ class ActionBarManager {
                     : `<span class="rc-dock-item">${label}</span>`
                 })
                 .join("")
-            : '<div class="rc-dock-hint">暂无采集记录，点开任意小红书笔记或博主即可入库。</div>'
+            : '<div class="rc-dock-hint">暂无采集记录。</div>'
         }
-      } else if (sub) {
-        sub.className = "rc-dock-sub"
-        sub.textContent = "未连本机（点开设置检查）"
       }
     } catch {
       // Ignore transient errors
@@ -590,21 +683,21 @@ class ActionBarManager {
     shadow.innerHTML = `
       <style>${SHADOW_CSS}</style>
       <div class="rc-dock">
-        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper 状态与最近采集">
+        <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper">
           <span class="rc-dot"></span>
           <span class="rc-dock-brand">RedClipper</span>
-          <span class="rc-dock-sub" id="rc-dock-sub">检测本机…</span>
+          <span class="rc-dock-sub" id="rc-dock-sub" hidden></span>
         </button>
         <div class="rc-dock-card" id="rc-dock-card">
           <div class="rc-dock-head">
-            <span>RedClipper · 对标采集助手</span>
+            <span>RedClipper</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动显示采集与复制卡片。</p>
-          <div class="rc-dock-recent" id="rc-dock-recent"></div>
+          <p class="rc-dock-hint" id="rc-dock-hint">打开笔记或博主主页，即可一键复制或暂存。</p>
+          <div class="rc-dock-recent" id="rc-dock-recent" hidden></div>
           <div class="rc-dock-foot">
-            <button type="button" class="rc-btn" id="rc-dock-refresh">刷新同步</button>
-            <button type="button" class="rc-btn rc-btn-primary" id="rc-dock-opt">设置与升级</button>
+            <button type="button" class="rc-btn" id="rc-dock-refresh" hidden>刷新同步</button>
+            <button type="button" class="rc-btn rc-btn-primary" id="rc-dock-opt">设置</button>
           </div>
         </div>
       </div>
@@ -637,6 +730,7 @@ class ActionBarManager {
         onOutside: () => this.closeDockCard()
       }
     ])
+    this.applySurfaceLayout()
     void this.refreshDockState()
   }
 
@@ -698,8 +792,8 @@ class ActionBarManager {
           <span class="rc-dot"></span>
           <span class="rc-title">${badgeLabel}</span>
           <span class="rc-lib" id="rc-lib-badge" hidden></span>
-          <div class="rc-scope-wrap">
-            <button type="button" class="rc-scope-btn" id="rc-scope-btn" title="选择归属账号" aria-label="归属账号">
+          <div class="rc-scope-wrap" hidden>
+            <button type="button" class="rc-scope-btn" id="rc-scope-btn" title="选择归属分组" aria-label="归属分组">
               <span id="rc-scope-label">${shortScopeLabel(this.selectedScope)}</span>
               ${iconChevronDown(11)}
             </button>
@@ -743,6 +837,7 @@ class ActionBarManager {
     document.body.appendChild(host)
 
     this.renderScopeButtons()
+    this.applySurfaceLayout()
     this.bindEvents(kind)
     void this.refreshSyncState(kind, itemId)
   }
@@ -837,9 +932,11 @@ class ActionBarManager {
       try {
         const saveScope = !this.scopeManual && this.existsInLib ? "auto" : this.selectedScope
         const res = await executeSaveAction({ scope: saveScope })
-        const verb = res.action === "added" ? "已新增入库" : "已更新入库"
+        const verb = res.action === "added" ? (res.storage === "browser" ? "已暂存" : "已新增入库") : "已更新"
+        if (!this.lastBridgeConnected) this.lastStandaloneTotal = Math.max(1, this.lastStandaloneTotal)
+        this.applySurfaceLayout()
         this.applyLibraryState(true, res.accountScope)
-        this.setStatus(`${verb}（${res.accountScope}）`, "ok")
+        this.setStatus(`${verb}（${res.storage === "browser" ? "浏览器本地" : res.accountScope}）`, "ok")
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : "采集失败", "err")
       } finally {

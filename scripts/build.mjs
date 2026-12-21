@@ -44,6 +44,10 @@ if (existsSync("scripts/install.sh")) {
   await cp("scripts/install.sh", "dist/host/install.sh")
   await chmod("dist/host/install.sh", 0o755)
 }
+if (existsSync("scripts/install.ps1")) {
+  await mkdir("dist/host", { recursive: true })
+  await cp("scripts/install.ps1", "dist/host/install.ps1")
+}
 if (existsSync("skill/SKILL.md")) {
   await mkdir("dist/host", { recursive: true })
   await cp("skill/SKILL.md", "dist/host/SKILL.md")

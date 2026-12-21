@@ -1,5 +1,5 @@
-export type AccountScopeChoice = "auto" | "青城 AI" | "青城 AIGC" | (string & {})
-export type ResolvedAccountScope = "青城 AI" | "青城 AIGC" | (string & {})
+export type AccountScopeChoice = "auto" | (string & {})
+export type ResolvedAccountScope = string
 
 export type CopyFormat = "default" | "json" | "csv" | "tsv"
 export type ContentTopicMode = "keep" | "normalizeTopics" | "removeTopics"
@@ -94,6 +94,7 @@ export interface BridgeConfig {
 
 export interface NativeBridgeStatus {
   connected: boolean
+  standalone?: boolean
   hostVersion?: string
   diskVersion?: string
   extensionId?: string
@@ -103,6 +104,9 @@ export interface NativeBridgeStatus {
   mode?: "workbench" | "folder"
   notesCount?: number
   creatorsCount?: number
+  standaloneNotesCount?: number
+  standaloneCreatorsCount?: number
+  dbPath?: string
   recent?: RecentClipItem[]
   error?: string
   installHint?: string

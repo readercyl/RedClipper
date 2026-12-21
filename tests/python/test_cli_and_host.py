@@ -71,7 +71,8 @@ class TestRedClipperCli(unittest.TestCase):
         }
         res = self.rc.save_note_to_dir(cfg, note_rec, scope_choice="auto")
         self.assertEqual(res["action"], "added")
-        self.assertEqual(res["account_scope"], "青城 AI")
+        self.assertEqual(res["account_scope"], "默认分组")
+        self.assertEqual(self.rc.detect_data_mode(self.data_dir), "folder")
         self.assertTrue(Path(res["raw_path"]).is_file())
 
         cases = json.loads((self.data_dir / "cases.json").read_text(encoding="utf-8"))
@@ -114,12 +115,14 @@ class TestRedClipperCli(unittest.TestCase):
             "note_count": 42,
             "collected_at": 1765965600000,
         }
-        cres = self.rc.save_creator_to_dir(cfg, creator_rec, scope_choice="青城 AIGC")
+        cres = self.rc.save_creator_to_dir(cfg, creator_rec, scope_choice="auto")
         self.assertEqual(cres["action"], "added")
+        self.assertEqual(cres["account_scope"], "默认分组")
         creators = json.loads((self.data_dir / "creators.json").read_text(encoding="utf-8"))
         self.assertEqual(creators[0]["profession_tag"], "开发者")
         self.assertEqual(creators[0]["college_tag"], "示例大学")
         self.assertEqual(creators[0]["notes_count"], 42)
+        self.assertEqual(creators[0]["group"], "默认分组")
 
     def test_kv_import_and_native_messaging_protocol(self) -> None:
         self.rc.save_config({"data_dir": str(self.data_dir)})
@@ -157,7 +160,12 @@ class TestRedClipperCli(unittest.TestCase):
         inst.mkdir()
         (inst / "manifest.json").write_text(json.dumps({"version": "0.9.9"}), encoding="utf-8")
         cfg = self.rc.save_config(
-            {"data_dir": str(self.data_dir), "install_dir": str(inst), "default_scope": "青城 AIGC"}
+            {
+                "data_dir": str(self.data_dir),
+                "install_dir": str(inst),
+                "available_scopes": ["主号", "副号"],
+                "default_scope": "副号",
+            }
         )
 
         # CLI import omitting --scope inherits default_scope from config.json
@@ -181,8 +189,9 @@ class TestRedClipperCli(unittest.TestCase):
         ping_resp = self.rc.handle_native_request({"action": "ping", "payload": {}})
         self.assertTrue(ping_resp["ok"])
         self.assertEqual(ping_resp["data"]["disk_version"], "0.9.9")
+        self.assertEqual(ping_resp["data"]["mode"], "folder")
         self.assertEqual(len(ping_resp["data"]["recent"]), 1)
-        self.assertEqual(ping_resp["data"]["recent"][0]["accountScope"], "青城 AIGC")
+        self.assertEqual(ping_resp["data"]["recent"][0]["accountScope"], "副号")
 
         # lookup_item returns saved state including ad metadata
         lk = self.rc.handle_native_request(
@@ -192,7 +201,7 @@ class TestRedClipperCli(unittest.TestCase):
             }
         )
         self.assertTrue(lk["data"]["exists"])
-        self.assertEqual(lk["data"]["accountScope"], "青城 AIGC")
+        self.assertEqual(lk["data"]["accountScope"], "副号")
         self.assertTrue(lk["data"]["isAdSample"])
         self.assertEqual(lk["data"]["brandName"], "示例品牌")
 
@@ -207,7 +216,7 @@ class TestRedClipperCli(unittest.TestCase):
                         "title": "普通效率文章（更新）",
                         "liked_count": 200,
                     },
-                    "account_scope": "青城 AIGC",
+                    "account_scope": "副号",
                 },
             }
         )
@@ -228,7 +237,7 @@ class TestRedClipperCli(unittest.TestCase):
                         "url": "https://www.xiaohongshu.com/explore/6a9d6e5700000000250376aa",
                         "title": "普通效率文章（更新2）",
                     },
-                    "account_scope": "青城 AI",
+                    "account_scope": "主号",
                     "is_ad_sample": False,
                     "brand_name": "",
                 },
@@ -238,7 +247,7 @@ class TestRedClipperCli(unittest.TestCase):
             {"action": "lookup_item", "payload": {"kind": "note", "id": "6a9d6e5700000000250376aa"}}
         )
         self.assertFalse(lk3["data"]["isAdSample"])
-        self.assertEqual(lk3["data"]["accountScope"], "青城 AI")
+        self.assertEqual(lk3["data"]["accountScope"], "主号")
 
         # External deletion from cases.json immediately reflects in lookup_item and list_recent
         self.rc.atomic_json(self.data_dir / "cases.json", [])
@@ -463,6 +472,107 @@ class TestRedClipperCli(unittest.TestCase):
         self.assertEqual(replies[0]["id"], 42)
         self.assertFalse(replies[1]["ok"])
         self.assertEqual(replies[1]["id"], 99)
+
+    def test_public_scopes_cli_and_skill_command(self) -> None:
+        self.rc.save_config({"data_dir": str(self.data_dir)})
+        rc_scopes = self.rc.main(["config", "set", "--scopes", "赛道A，赛道B", "--default-scope", "赛道B", "--json"])
+        self.assertEqual(rc_scopes, 0)
+        cfg = self.rc.load_config()
+        self.assertEqual(cfg["available_scopes"], ["赛道A", "赛道B"])
+        self.assertEqual(cfg["default_scope"], "赛道B")
+
+        # Clearing custom scopes safely resets default_scope back to auto
+        self.rc.main(["config", "set", "--scopes", "", "--json"])
+        cfg2 = self.rc.load_config()
+        self.assertNotIn("available_scopes", cfg2)
+        self.assertEqual(cfg2["default_scope"], "auto")
+
+        # `redclipper skill` outputs generic SKILL.md without error
+        skill_out = io.StringIO()
+        with mock.patch.object(sys, "stdout", skill_out):
+            rc_skill = self.rc.main(["skill"])
+        self.assertEqual(rc_skill, 0)
+        self.assertIn("redclipper status --json", skill_out.getvalue())
+
+        # Fresh install_native_host writes public host manifest without legacy qingcheng file
+        ext_dir = self.root / "ext_pub"
+        (ext_dir / "host").mkdir(parents=True)
+        (ext_dir / "manifest.json").write_text(json.dumps({"version": "0.2.0"}), encoding="utf-8")
+        (ext_dir / "host" / "SKILL.md").write_text("# Test Skill\n", encoding="utf-8")
+        fake_home = self.root / "pub_home"
+        with mock.patch.object(Path, "home", return_value=fake_home), mock.patch.object(sys, "platform", "darwin"):
+            inst_res = self.rc.install_native_host(extension_dir=str(ext_dir), data_dir=str(self.data_dir), install_skill=True)
+        chrome_nm = fake_home / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
+        self.assertTrue((chrome_nm / "com.redclipper.host.json").is_file())
+        self.assertFalse((chrome_nm / "com.qingcheng.redclipper.json").exists())
+        self.assertEqual(Path(inst_res["skill_path"]).name, "SKILL.md")
+        self.assertTrue((fake_home / ".agents/skills/redclipper/SKILL.md").is_file())
+
+    def test_sqlite_sync_readonly_sql_import_batch_and_cross_platform_paths(self) -> None:
+        cfg = self.rc.save_config({"data_dir": str(self.data_dir), "available_scopes": ["主号", "副号"]})
+
+        batch = self.rc.handle_native_request(
+            {
+                "action": "import_batch",
+                "payload": {
+                    "notes": [
+                        {
+                            "record": {
+                                "note_id": "6a9d6e5700000000250376e1",
+                                "title": "SQLite 爆款测试",
+                                "liked_count": 4200,
+                                "share_count": 88,
+                            },
+                            "account_scope": "主号",
+                        }
+                    ],
+                    "creators": [
+                        {
+                            "record": {
+                                "user_id": "5e539a0000000000010083e1",
+                                "nickname": "数据库博主",
+                                "fans_count": 12000,
+                            },
+                            "account_scope": "副号",
+                        }
+                    ],
+                },
+            }
+        )
+        self.assertTrue(batch["ok"])
+        self.assertEqual(batch["data"]["synced_notes"], 1)
+        self.assertEqual(batch["data"]["synced_creators"], 1)
+
+        db_path = self.data_dir / "redclipper.db"
+        self.assertTrue(db_path.is_file())
+
+        qres = self.rc.query_sqlite_readonly(
+            cfg, "SELECT id, title, likes, shares, account_scope FROM notes WHERE likes >= 4000;"
+        )
+        self.assertEqual(qres["count"], 1)
+        self.assertEqual(qres["rows"][0]["likes"], 4200)
+        self.assertEqual(qres["rows"][0]["shares"], 88)
+        self.assertEqual(qres["rows"][0]["account_scope"], "主号")
+
+        # Reject destructive SQL statements
+        with self.assertRaises(ValueError):
+            self.rc.query_sqlite_readonly(cfg, "DELETE FROM notes")
+        with self.assertRaises(ValueError):
+            self.rc.query_sqlite_readonly(cfg, "DROP TABLE notes")
+
+        # SQLite snapshot export works via CLI
+        snap_db = self.root / "snapshot.db"
+        self.assertEqual(self.rc.main(["export", "--format", "sqlite", "--out", str(snap_db)]), 0)
+        self.assertTrue(snap_db.is_file())
+
+        # Cross-platform Linux & Windows browser bases resolve cleanly
+        with mock.patch.object(sys, "platform", "linux"):
+            linux_bases = [name for name, _ in self.rc._chromium_browser_bases()]
+            self.assertIn("Chrome", linux_bases)
+        with mock.patch.object(sys, "platform", "win32"):
+            win_bases = [name for name, _ in self.rc._chromium_browser_bases()]
+            self.assertIn("Chrome", win_bases)
+            self.assertIn("Microsoft Edge", win_bases)
 
 
 if __name__ == "__main__":
