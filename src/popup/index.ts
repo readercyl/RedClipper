@@ -1,11 +1,9 @@
 import { iconBookmarkPlus, iconCopy, iconFolder, iconSettings } from "../shared/icons"
 import type { BridgeResponse, SaveClipResult, SummaryResponse } from "../shared/messages"
-import { loadPreferences, resolveEffectiveUsageMode } from "../shared/prefs"
+import { loadPreferences } from "../shared/prefs"
 import { compareVersions } from "../shared/semver"
 import type {
   AccountScopeChoice,
-  CopyFormat,
-  EffectiveUsageMode,
   LookupItemResult,
   NativeBridgeStatus,
   RecentClipItem,
@@ -23,8 +21,7 @@ let selectedScope: AccountScopeChoice = "auto"
 let availableScopes: string[] = ["默认分组"]
 let scopeManual = false
 let hasExistingScope = false
-let effectiveMode: EffectiveUsageMode = "copy"
-let selectedCopyFormat: CopyFormat = "default"
+let isLibraryActive = false
 
 function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
@@ -52,13 +49,6 @@ function setSelectedScope(scope: AccountScopeChoice): void {
   selectedScope = scope
   document.querySelectorAll<HTMLButtonElement>("#scope-seg button").forEach((b) => {
     b.classList.toggle("active", b.dataset.scope === scope)
-  })
-}
-
-function setSelectedFormat(fmt: CopyFormat): void {
-  selectedCopyFormat = fmt
-  document.querySelectorAll<HTMLButtonElement>("#copy-format-seg button").forEach((b) => {
-    b.classList.toggle("active", b.dataset.fmt === fmt)
   })
 }
 
@@ -136,12 +126,6 @@ async function init(): Promise<void> {
   const prefs = await loadPreferences()
   renderScopeSegment(availableScopes)
   setSelectedScope(prefs.defaultScope)
-  setSelectedFormat(prefs.copy.format)
-  document.querySelectorAll<HTMLButtonElement>("#copy-format-seg button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      setSelectedFormat((btn.dataset.fmt || "default") as CopyFormat)
-    })
-  })
 
   const adChk = el<HTMLInputElement>("#is-ad-sample")
   const brandInput = el<HTMLInputElement>("#brand-name")
@@ -151,15 +135,12 @@ async function init(): Promise<void> {
 
   const saveBtn = el<HTMLButtonElement>("#btn-save")
   const copyBtn = el<HTMLButtonElement>("#btn-copy")
-  const btnPair = el("#btn-pair")
   const recentCard = el("#recent-card")
   saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>入对标库</span>`
   copyBtn.innerHTML = `${iconCopy(14)}<span>复制信息</span>`
 
   const [bridgeRes, recentRes, tabs] = await Promise.all([
-    prefs.usageMode === "copy"
-      ? Promise.resolve(null)
-      : (chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>),
+    chrome.runtime.sendMessage({ type: "BRIDGE_STATUS" }) as Promise<BridgeResponse<NativeBridgeStatus>>,
     chrome.runtime.sendMessage({ type: "GET_RECENT_CLIPS" }) as Promise<
       BridgeResponse<{ recent: RecentClipItem[]; update: UpdateInfo | null }>
     >,
@@ -173,26 +154,19 @@ async function init(): Promise<void> {
     ? (bridgeRes.data.standaloneNotesCount ?? (bridgeConnected ? 0 : bridgeRes.data.notesCount ?? 0)) +
       (bridgeRes.data.standaloneCreatorsCount ?? (bridgeConnected ? 0 : bridgeRes.data.creatorsCount ?? 0))
     : 0
-  effectiveMode = resolveEffectiveUsageMode(prefs.usageMode, {
-    connected: bridgeConnected,
-    standaloneTotal: localTotal
-  })
-  const isCopyOnly = effectiveMode === "copy"
+  isLibraryActive = bridgeConnected || localTotal > 0
 
   if (bridgeRes?.ok && Array.isArray(bridgeRes.data.availableScopes) && bridgeRes.data.availableScopes.length) {
     renderScopeSegment(bridgeRes.data.availableScopes)
   }
 
-  saveBtn.hidden = isCopyOnly
-  btnPair.classList.toggle("single", isCopyOnly)
-  copyBtn.className = isCopyOnly ? "btn btn-primary" : "btn"
-  el("#copy-format-row").hidden = !isCopyOnly
-  recentCard.hidden = isCopyOnly
-
-  if (isCopyOnly) {
-    pill.textContent = "仅复制"
+  saveBtn.className = isLibraryActive ? "btn btn-primary" : "btn"
+  copyBtn.className = isLibraryActive ? "btn" : "btn btn-primary"
+  if (!isLibraryActive) {
+    saveBtn.innerHTML = `${iconBookmarkPlus(14)}<span>暂存</span>`
+    pill.textContent = "轻量可用"
     pill.className = "pill"
-    footDir.innerHTML = `${iconCopy(12)} <span>仅复制模式 · 数据不留存（设置里可按需开启存库）</span>`
+    footDir.innerHTML = `${iconCopy(12)} <span>点一下即可复制 · 设置可接 AI 或本地库</span>`
     el("#page-lib-badge").hidden = true
     el("#scope-row").hidden = true
     el("#ad-row").hidden = true
@@ -214,19 +188,21 @@ async function init(): Promise<void> {
       el("#disk-reload-text").textContent = `磁盘已升级至 v${bridgeRes.data.diskVersion}，需重载生效`
     }
   } else {
-    pill.textContent = "独立模式"
+    pill.textContent = `已存 ${localTotal} 条`
     pill.className = "pill ok"
-    footDir.innerHTML = `${iconFolder(12)} <span>浏览器独立存储（已存 ${localTotal} 条）· 点右上角设置可导出</span>`
+    footDir.innerHTML = `${iconFolder(12)} <span>浏览器本地暂存（已存 ${localTotal} 条）· 设置可导出</span>`
   }
 
-  if (recentRes?.ok) {
-    if (!isCopyOnly) renderRecent(recentRes.data.recent || [])
-    if (recentRes.data.update) {
-      el("#update-banner").hidden = false
-      el("#update-text").textContent = `发现新版本 v${recentRes.data.update.version}`
-    }
-  } else if (!isCopyOnly && bridgeRes?.ok && Array.isArray(bridgeRes.data.recent)) {
-    renderRecent(bridgeRes.data.recent)
+  const recentItems = recentRes?.ok
+    ? recentRes.data.recent || []
+    : bridgeRes?.ok && Array.isArray(bridgeRes.data.recent)
+      ? bridgeRes.data.recent
+      : []
+  recentCard.hidden = recentItems.length === 0
+  if (recentItems.length > 0) renderRecent(recentItems)
+  if (recentRes?.ok && recentRes.data.update) {
+    el("#update-banner").hidden = false
+    el("#update-text").textContent = `发现新版本 v${recentRes.data.update.version}`
   }
 
   const tab = tabs[0]
@@ -236,9 +212,7 @@ async function init(): Promise<void> {
   if (!activeTabId || !isXhs) {
     el("#page-kind-tag").textContent = "非小红书页"
     el("#page-title").textContent = "当前标签页不是小红书"
-    el("#page-sub").textContent = isCopyOnly
-      ? "打开任意小红书笔记详情或博主主页即可一键复制字段。"
-      : "打开任意小红书笔记详情或博主主页即可一键采集。"
+    el("#page-sub").textContent = "打开任意小红书笔记详情或博主主页即可一键复制。"
     return
   }
 
@@ -262,14 +236,14 @@ async function init(): Promise<void> {
     el("#page-title").textContent = s.title || (s.kind === "note" ? "小红书笔记" : "小红书博主")
     el("#page-sub").textContent = s.ready ? s.subtitle : s.error || "可尝试点击提取"
     el("#collect-controls").hidden = false
-    el("#ad-row").hidden = isCopyOnly || s.kind !== "note"
+    el("#ad-row").hidden = !isLibraryActive || s.kind !== "note"
     if (s.kind === "creator") {
       copyBtn.innerHTML = `${iconCopy(14)}<span>复制博主信息</span>`
     } else {
       copyBtn.innerHTML = `${iconCopy(14)}<span>复制笔记信息</span>`
     }
 
-    if (!isCopyOnly) {
+    if (isLibraryActive) {
       const lookupRes = (await chrome.runtime.sendMessage({
         type: "LOOKUP_ITEM",
         kind: s.kind,
@@ -313,11 +287,13 @@ async function init(): Promise<void> {
         brandName: brandInput.value.trim()
       })) as BridgeResponse<SaveClipResult>
       if (!res?.ok) throw new Error(res?.error || "入库失败")
-      const verb = res.data.action === "added" ? "已新增入库" : "已更新入库"
+      const verb = res.data.action === "added" ? (res.data.storage === "browser" ? "已暂存" : "已新增入库") : "已更新"
       setSaveState(true, res.data.accountScope)
-      const locNote = res.data.storage === "browser" ? "浏览器独立库" : res.data.accountScope
+      const locNote = res.data.storage === "browser" ? "浏览器本地" : res.data.accountScope
       setStatus(`${verb}（${locNote}）`, "ok")
-      renderRecent(res.data.recent || [])
+      const nextRecent = res.data.recent || []
+      recentCard.hidden = nextRecent.length === 0
+      renderRecent(nextRecent)
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "入库失败", "err")
     } finally {
@@ -333,8 +309,7 @@ async function init(): Promise<void> {
     setStatus("正在复制全部字段…")
     try {
       const res = (await chrome.tabs.sendMessage(activeTabId, {
-        type: "COLLECT_AND_COPY",
-        ...(effectiveMode === "copy" ? { format: selectedCopyFormat } : {})
+        type: "COLLECT_AND_COPY"
       })) as BridgeResponse<{ label: string }>
       if (!res?.ok) throw new Error(res?.error || "复制失败")
       setStatus(`已复制到剪贴板：${res.data.label}`, "ok")

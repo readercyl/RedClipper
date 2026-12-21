@@ -9,16 +9,14 @@ import {
   iconSettings
 } from "../shared/icons"
 import type { BridgeResponse, ContentRequest, SaveClipResult } from "../shared/messages"
-import { loadPreferences, resolveEffectiveUsageMode } from "../shared/prefs"
+import { loadPreferences } from "../shared/prefs"
 import type {
   AccountScopeChoice,
   CopyFormat,
-  EffectiveUsageMode,
   LookupItemResult,
   NativeBridgeStatus,
   PageContextSummary,
   RecentClipItem,
-  UsageModePreference,
   XhsBloggerRecord,
   XhsNoteRecord
 } from "../shared/types"
@@ -292,8 +290,6 @@ class ActionBarManager {
   private shadow: ShadowRoot | null = null
   private selectedScope: AccountScopeChoice = "auto"
   private availableScopes: string[] = ["默认分组"]
-  private usageModePref: UsageModePreference = "auto"
-  private effectiveMode: EffectiveUsageMode = "copy"
   private lastBridgeConnected = false
   private lastStandaloneTotal = 0
   private libraryBadgeLoaded = false
@@ -309,18 +305,15 @@ class ActionBarManager {
 
   constructor() {
     void loadPreferences().then((p) => {
-      this.usageModePref = p.usageMode
-      if (p.usageMode === "copy" || p.usageMode === "library") {
-        this.effectiveMode = p.usageMode
-      }
       if (!this.scopeManual && !this.existsInLib) {
         this.selectedScope = p.defaultScope
         this.updateScopeButtons()
       }
-      if (this.shadow && this.hostEl?.isConnected) {
-        this.applyUsageModeUI(this.effectiveMode)
-      }
     })
+  }
+
+  private get isLibraryActive(): boolean {
+    return this.lastBridgeConnected || this.lastStandaloneTotal > 0
   }
 
   public sync(): void {
@@ -378,36 +371,32 @@ class ActionBarManager {
 
   public onSavedExternal(kind: "note" | "creator", _id: string, accountScope: string): void {
     if (!this.shadow || !this.currentKey.startsWith(`${kind}:`)) return
-    if (this.effectiveMode !== "library") return
+    if (!this.lastBridgeConnected) this.lastStandaloneTotal = Math.max(1, this.lastStandaloneTotal)
+    this.applySurfaceLayout()
     this.applyLibraryState(true, accountScope)
   }
 
-  private applyUsageModeUI(mode: EffectiveUsageMode): void {
+  private applySurfaceLayout(): void {
     if (!this.shadow) return
-    const isCopyOnly = mode === "copy"
+    const libActive = this.isLibraryActive
     if (this.currentMode === "dock") {
-      const pill = this.shadow.querySelector("#rc-dock-pill") as HTMLElement | null
       const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
       const hint = this.shadow.querySelector("#rc-dock-hint") as HTMLElement | null
       const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
       const refreshBtn = this.shadow.querySelector("#rc-dock-refresh") as HTMLElement | null
-      const optBtn = this.shadow.querySelector("#rc-dock-opt") as HTMLElement | null
-      if (isCopyOnly) {
-        if (pill) pill.title = "展开 RedClipper（仅复制模式）"
+      if (!libActive) {
         if (sub) {
-          sub.className = "rc-dock-sub"
-          sub.textContent = "仅复制"
+          sub.textContent = ""
+          sub.hidden = true
         }
-        if (hint) hint.textContent = "点开任意笔记详情或博主主页，右上角会自动显示一键复制按钮。如需存库或接 AI，点设置按需开启。"
+        if (hint) hint.textContent = "打开笔记或博主主页，即可一键复制或暂存。"
         if (recentBox) recentBox.hidden = true
         if (refreshBtn) refreshBtn.hidden = true
-        if (optBtn) optBtn.textContent = "设置与格式"
       } else {
-        if (pill) pill.title = "展开 RedClipper 状态与最近采集"
-        if (hint) hint.textContent = "点开任意笔记详情或博主主页，右上角会自动显示采集与复制卡片。"
+        if (sub) sub.hidden = false
+        if (hint) hint.textContent = "点开任意笔记详情或博主主页，右上角会自动显示操作条。"
         if (recentBox) recentBox.hidden = false
         if (refreshBtn) refreshBtn.hidden = false
-        if (optBtn) optBtn.textContent = "设置与升级"
       }
       return
     }
@@ -415,27 +404,24 @@ class ActionBarManager {
     const badge = this.shadow.querySelector("#rc-lib-badge") as HTMLElement | null
     const scopeWrap = this.shadow.querySelector(".rc-scope-wrap") as HTMLElement | null
     const saveBtn = this.shadow.querySelector("#rc-save-btn") as HTMLButtonElement | null
+    const saveText = this.shadow.querySelector("#rc-save-btn span") as HTMLElement | null
     const copyBtn = this.shadow.querySelector("#rc-copy-btn") as HTMLButtonElement | null
     const copyText = this.shadow.querySelector("#rc-copy-btn span") as HTMLElement | null
     const menuBtn = this.shadow.querySelector("#rc-menu-btn") as HTMLButtonElement | null
-    const optBtn = this.shadow.querySelector("#rc-opt-btn") as HTMLButtonElement | null
-    const scopeMenu = this.shadow.querySelector("#rc-scope-menu") as HTMLElement | null
 
-    if (badge) badge.hidden = isCopyOnly || !this.libraryBadgeLoaded
-    if (scopeWrap) scopeWrap.hidden = isCopyOnly || this.availableScopes.length <= 1
-    if (isCopyOnly) scopeMenu?.classList.remove("open")
-    if (saveBtn) saveBtn.hidden = isCopyOnly
-    copyBtn?.classList.toggle("rc-btn-primary", isCopyOnly)
-    menuBtn?.classList.toggle("rc-btn-primary", isCopyOnly)
-    if (copyText) {
-      copyText.textContent = isCopyOnly
-        ? this.lastKind === "creator"
-          ? "复制博主"
-          : "复制笔记"
-        : "复制"
+    if (badge) badge.hidden = !libActive || !this.libraryBadgeLoaded
+    if (scopeWrap) scopeWrap.hidden = !libActive || this.availableScopes.length <= 1
+    if (saveBtn) {
+      saveBtn.hidden = false
+      saveBtn.classList.toggle("rc-btn-primary", libActive)
     }
-    if (optBtn) {
-      optBtn.title = isCopyOnly ? "打开 RedClipper 设置与复制格式" : "打开 RedClipper 设置"
+    if (saveText && !this.existsInLib) {
+      saveText.textContent = libActive ? "入对标库" : "暂存"
+    }
+    copyBtn?.classList.toggle("rc-btn-primary", !libActive)
+    menuBtn?.classList.toggle("rc-btn-primary", !libActive)
+    if (copyText) {
+      copyText.textContent = libActive ? "复制" : this.lastKind === "creator" ? "复制博主" : "复制笔记"
     }
   }
 
@@ -443,7 +429,7 @@ class ActionBarManager {
     if (!this.shadow) return
     const wrap = this.shadow.querySelector(".rc-scope-wrap") as HTMLElement | null
     const multiScope = this.availableScopes.length > 1
-    if (wrap) wrap.hidden = this.effectiveMode === "copy" || !multiScope
+    if (wrap) wrap.hidden = !this.isLibraryActive || !multiScope
     const menu = this.shadow.querySelector("#rc-scope-menu") as HTMLElement | null
     if (!menu) return
     if (!multiScope) {
@@ -489,7 +475,7 @@ class ActionBarManager {
     const saveBtn = this.shadow.querySelector("#rc-save-btn") as HTMLButtonElement | null
     const saveText = this.shadow.querySelector("#rc-save-btn span") as HTMLElement | null
     if (badge) {
-      badge.hidden = this.effectiveMode === "copy"
+      badge.hidden = !this.isLibraryActive
       badge.className = `rc-lib ${exists ? "in" : "out"}`
       badge.textContent = exists ? "已在库" : "未入库"
       badge.title = exists && accountScope ? `已在库 · ${accountScope}` : exists ? "已在库" : "尚未存入对标库"
@@ -510,15 +496,6 @@ class ActionBarManager {
     const keySnapshot = `${kind}:${itemId}`
     this.refreshInFlight = true
     try {
-      const prefs = await loadPreferences()
-      if (this.currentKey !== keySnapshot || !this.shadow) return
-      this.usageModePref = prefs.usageMode
-      if (this.usageModePref === "copy") {
-        this.effectiveMode = "copy"
-        this.applyUsageModeUI("copy")
-        return
-      }
-
       const needBridgeMeta = Date.now() - this.bridgeMetaLoadedAt > 60000
       if (needBridgeMeta) {
         const bridgeRes = (await chrome.runtime.sendMessage({
@@ -547,12 +524,8 @@ class ActionBarManager {
         }
       }
 
-      this.effectiveMode = resolveEffectiveUsageMode(this.usageModePref, {
-        connected: this.lastBridgeConnected,
-        standaloneTotal: this.lastStandaloneTotal
-      })
-      this.applyUsageModeUI(this.effectiveMode)
-      if (this.effectiveMode !== "library") return
+      this.applySurfaceLayout()
+      if (!this.isLibraryActive) return
 
       const lookupRes = (await chrome.runtime.sendMessage({
         type: "LOOKUP_ITEM",
@@ -575,15 +548,6 @@ class ActionBarManager {
     const keySnapshot = this.currentKey
     this.refreshInFlight = true
     try {
-      const prefs = await loadPreferences()
-      if (this.currentKey !== keySnapshot || !this.shadow) return
-      this.usageModePref = prefs.usageMode
-      if (this.usageModePref === "copy") {
-        this.effectiveMode = "copy"
-        this.applyUsageModeUI("copy")
-        return
-      }
-
       const bridgeRes = (await chrome.runtime.sendMessage({
         type: "BRIDGE_STATUS"
       })) as BridgeResponse<NativeBridgeStatus>
@@ -595,12 +559,8 @@ class ActionBarManager {
           (bridgeRes.data.standaloneNotesCount ?? (bridgeRes.data.connected ? 0 : bridgeRes.data.notesCount ?? 0)) +
           (bridgeRes.data.standaloneCreatorsCount ?? (bridgeRes.data.connected ? 0 : bridgeRes.data.creatorsCount ?? 0))
       }
-      this.effectiveMode = resolveEffectiveUsageMode(this.usageModePref, {
-        connected: this.lastBridgeConnected,
-        standaloneTotal: this.lastStandaloneTotal
-      })
-      this.applyUsageModeUI(this.effectiveMode)
-      if (this.effectiveMode !== "library") return
+      this.applySurfaceLayout()
+      if (!this.isLibraryActive) return
 
       const sub = this.shadow.querySelector("#rc-dock-sub") as HTMLElement | null
       const recentBox = this.shadow.querySelector("#rc-dock-recent") as HTMLElement | null
@@ -612,7 +572,7 @@ class ActionBarManager {
             sub.textContent =
               bridgeRes.data.mode === "workbench" ? `已连工作台 · ${total} 条` : `已连本地库 · ${total} 条`
           } else {
-            sub.textContent = `独立模式 · ${total} 条`
+            sub.textContent = `本地暂存 · ${total} 条`
           }
         }
         if (recentBox) {
@@ -627,11 +587,8 @@ class ActionBarManager {
                     : `<span class="rc-dock-item">${label}</span>`
                 })
                 .join("")
-            : '<div class="rc-dock-hint">暂无采集记录，点开任意小红书笔记或博主即可入库。</div>'
+            : '<div class="rc-dock-hint">暂无采集记录。</div>'
         }
-      } else if (sub) {
-        sub.className = "rc-dock-sub"
-        sub.textContent = "独立模式（点开查看）"
       }
     } catch {
       // Ignore transient errors
@@ -729,18 +686,18 @@ class ActionBarManager {
         <button type="button" class="rc-dock-pill" id="rc-dock-pill" title="展开 RedClipper">
           <span class="rc-dot"></span>
           <span class="rc-dock-brand">RedClipper</span>
-          <span class="rc-dock-sub" id="rc-dock-sub">仅复制</span>
+          <span class="rc-dock-sub" id="rc-dock-sub" hidden></span>
         </button>
         <div class="rc-dock-card" id="rc-dock-card">
           <div class="rc-dock-head">
-            <span>RedClipper · 采集助手</span>
+            <span>RedClipper</span>
             <button type="button" class="rc-btn rc-icon-btn" id="rc-dock-close" title="收起">×</button>
           </div>
-          <p class="rc-dock-hint" id="rc-dock-hint">点开任意笔记详情或博主主页，右上角会自动显示一键复制按钮。如需存库或接 AI，点设置按需开启。</p>
+          <p class="rc-dock-hint" id="rc-dock-hint">打开笔记或博主主页，即可一键复制或暂存。</p>
           <div class="rc-dock-recent" id="rc-dock-recent" hidden></div>
           <div class="rc-dock-foot">
             <button type="button" class="rc-btn" id="rc-dock-refresh" hidden>刷新同步</button>
-            <button type="button" class="rc-btn rc-btn-primary" id="rc-dock-opt">设置与格式</button>
+            <button type="button" class="rc-btn rc-btn-primary" id="rc-dock-opt">设置</button>
           </div>
         </div>
       </div>
@@ -773,7 +730,7 @@ class ActionBarManager {
         onOutside: () => this.closeDockCard()
       }
     ])
-    this.applyUsageModeUI(this.effectiveMode)
+    this.applySurfaceLayout()
     void this.refreshDockState()
   }
 
@@ -880,7 +837,7 @@ class ActionBarManager {
     document.body.appendChild(host)
 
     this.renderScopeButtons()
-    this.applyUsageModeUI(this.effectiveMode)
+    this.applySurfaceLayout()
     this.bindEvents(kind)
     void this.refreshSyncState(kind, itemId)
   }
@@ -975,10 +932,11 @@ class ActionBarManager {
       try {
         const saveScope = !this.scopeManual && this.existsInLib ? "auto" : this.selectedScope
         const res = await executeSaveAction({ scope: saveScope })
-        const verb = res.action === "added" ? "已新增入库" : "已更新入库"
+        const verb = res.action === "added" ? (res.storage === "browser" ? "已暂存" : "已新增入库") : "已更新"
+        if (!this.lastBridgeConnected) this.lastStandaloneTotal = Math.max(1, this.lastStandaloneTotal)
+        this.applySurfaceLayout()
         this.applyLibraryState(true, res.accountScope)
-        const locTag = res.storage === "browser" ? "浏览器本地" : res.accountScope
-        this.setStatus(`${verb}（${locTag}）`, "ok")
+        this.setStatus(`${verb}（${res.storage === "browser" ? "浏览器本地" : res.accountScope}）`, "ok")
       } catch (err) {
         this.setStatus(err instanceof Error ? err.message : "采集失败", "err")
       } finally {
@@ -1085,7 +1043,7 @@ document.addEventListener("visibilitychange", () => {
 })
 chrome.storage?.onChanged?.addListener((changes, areaName) => {
   if (areaName !== "local") return
-  if (changes.redclipper_last_sync || changes.redclipper_recent_clips || changes.redclipper_preferences) {
+  if (changes.redclipper_last_sync || changes.redclipper_recent_clips) {
     barManager.refreshCurrentState(true)
   }
 })

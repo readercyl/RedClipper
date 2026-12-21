@@ -312,11 +312,6 @@ body {
   gap: 8px;
 }
 
-.btn-pair.single {
-  grid-template-columns: 1fr;
-}
-
-.btn[hidden],
 .recent-card[hidden] {
   display: none;
 }

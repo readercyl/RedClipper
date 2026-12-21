@@ -1,10 +1,5 @@
 import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, DEFAULT_PREFS, NOTE_COLUMNS } from "./fields"
-import type {
-  CopyPreferences,
-  EffectiveUsageMode,
-  ExtensionPreferences,
-  UsageModePreference
-} from "./types"
+import type { CopyPreferences, ExtensionPreferences } from "./types"
 
 const STORAGE_PREFS_KEY = "redclipper_preferences"
 const VALID_NOTE_FIELD_KEYS = new Set(NOTE_COLUMNS.map((c) => c.key))
@@ -31,11 +26,8 @@ export function mergePreferences(raw: unknown): ExtensionPreferences {
   const rawCopy = (obj.copy || {}) as Partial<CopyPreferences>
   const rawScope = typeof obj.defaultScope === "string" ? obj.defaultScope.trim() : ""
   const defaultScope = rawScope || "auto"
-  const usageMode: UsageModePreference =
-    obj.usageMode === "copy" || obj.usageMode === "library" ? obj.usageMode : "auto"
 
   return {
-    usageMode,
     defaultScope,
     autoFetchBloggerForNote: obj.autoFetchBloggerForNote === true,
     copy: {
@@ -76,18 +68,6 @@ export async function savePreferences(prefs: ExtensionPreferences): Promise<Exte
   const merged = mergePreferences(prefs)
   await chrome.storage.local.set({ [STORAGE_PREFS_KEY]: merged })
   return merged
-}
-
-export function resolveEffectiveUsageMode(
-  pref: UsageModePreference | undefined,
-  ctx: { connected?: boolean; standaloneTotal?: number }
-): EffectiveUsageMode {
-  if (pref === "copy") return "copy"
-  if (pref === "library") return "library"
-  // "auto": users who connected the native bridge or already saved records get library mode;
-  // fresh browser-only users start in lightweight copy-only mode.
-  if (ctx.connected || (ctx.standaloneTotal ?? 0) > 0) return "library"
-  return "copy"
 }
 
 export function applyBridgeConfigToPreferences(

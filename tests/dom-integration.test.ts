@@ -330,7 +330,7 @@ describe("content & main-bridge integration on XHS DOM", () => {
     expect((singleNoteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(true)
   })
 
-  it("uses clean copy-only mode by default for fresh browser-only users and skips lookup", async () => {
+  it("keeps fresh browser-only UI lightweight with primary copy, quiet save, and zero lookup", async () => {
     history.pushState({}, "", "/explore")
     const sendSpy = vi.fn(async (msg: Record<string, unknown>) => {
       if (msg.type === "BRIDGE_STATUS") {
@@ -368,16 +368,19 @@ describe("content & main-bridge integration on XHS DOM", () => {
     await new Promise((r) => setTimeout(r, 80))
 
     const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
-    expect(dockHost?.shadowRoot?.querySelector("#rc-dock-sub")?.textContent).toBe("仅复制")
+    expect((dockHost?.shadowRoot?.querySelector("#rc-dock-sub") as HTMLElement | null)?.hidden).toBe(true)
     expect((dockHost?.shadowRoot?.querySelector("#rc-dock-recent") as HTMLElement | null)?.hidden).toBe(true)
     expect((dockHost?.shadowRoot?.querySelector("#rc-dock-refresh") as HTMLElement | null)?.hidden).toBe(true)
-    expect(dockHost?.shadowRoot?.querySelector("#rc-dock-opt")?.textContent).toBe("设置与格式")
+    expect(dockHost?.shadowRoot?.querySelector("#rc-dock-opt")?.textContent).toBe("设置")
 
-    document.body.innerHTML = `<div id="noteContainer"><div class="note-content">纯复制</div></div>`
+    document.body.innerHTML = `<div id="noteContainer"><div class="note-content">轻量复制</div></div>`
     history.pushState({}, "", "/explore/6a9d6e5700000000250376f9")
     await new Promise((r) => setTimeout(r, 120))
     const noteHost = document.querySelector('[data-redclipper-bar="note"]')
-    expect((noteHost?.shadowRoot?.querySelector("#rc-save-btn") as HTMLElement | null)?.hidden).toBe(true)
+    const saveBtn = noteHost?.shadowRoot?.querySelector("#rc-save-btn") as HTMLButtonElement | null
+    expect(saveBtn?.hidden).toBe(false)
+    expect(saveBtn?.classList.contains("rc-btn-primary")).toBe(false)
+    expect(saveBtn?.textContent).toContain("暂存")
     expect((noteHost?.shadowRoot?.querySelector("#rc-lib-badge") as HTMLElement | null)?.hidden).toBe(true)
     expect((noteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(true)
     const copyBtn = noteHost?.shadowRoot?.querySelector("#rc-copy-btn") as HTMLButtonElement | null

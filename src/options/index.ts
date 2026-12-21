@@ -6,7 +6,7 @@ import {
 } from "../shared/agent-prompts"
 import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, NOTE_COLUMNS } from "../shared/fields"
 import type { ApplyUpdateResult, BridgeResponse } from "../shared/messages"
-import { loadPreferences, resolveEffectiveUsageMode, savePreferences } from "../shared/prefs"
+import { loadPreferences, savePreferences } from "../shared/prefs"
 import { compareVersions } from "../shared/semver"
 import type {
   AccountScopeChoice,
@@ -15,12 +15,10 @@ import type {
   ContentTopicMode,
   CopyFormat,
   DurationFormatMode,
-  EffectiveUsageMode,
   ExtensionPreferences,
   NativeBridgeStatus,
   NumberFormatMode,
-  UpdateInfo,
-  UsageModePreference
+  UpdateInfo
 } from "../shared/types"
 
 const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
@@ -39,9 +37,9 @@ let detectedBrowserDir = ""
 let currentDataMode: "workbench" | "folder" = "folder"
 let currentDbPath = ""
 let currentScopes: string[] = ["默认分组"]
-let activeAgentScenario: AgentPromptScenario = "library"
+let activeAgentScenario: AgentPromptScenario = "clipboard"
 let agentTabManuallySelected = false
-let sectionAutoApplied = false
+let foldAutoSynced = false
 
 function parseCustomScopesInput(raw: string): string[] {
   const seen = new Set<string>()
@@ -64,47 +62,14 @@ function setActiveAgentTab(scenario: AgentPromptScenario): void {
   updateAgentPromptPreview()
 }
 
-function updateUsageModeUI(forceFoldSync = false): void {
-  const pref: UsageModePreference = currentPrefs.usageMode || "auto"
-  const effective: EffectiveUsageMode = resolveEffectiveUsageMode(pref, {
-    connected: bridgeConnected,
-    standaloneTotal
-  })
-  document.querySelectorAll<HTMLButtonElement>("[data-usage-mode]").forEach((btn) => {
-    const active = btn.dataset.usageMode === pref
-    btn.classList.toggle("active", active)
-    btn.setAttribute("aria-checked", String(active))
-  })
-  const pill = el("#mode-active-pill")
-  const hint = el("#usage-mode-hint")
-  if (effective === "copy") {
-    pill.textContent = "仅复制生效"
-    pill.className = "tag-pill"
-    hint.textContent =
-      pref === "copy"
-        ? "已设为仅复制：小红书页面只保留一键复制按钮，不会新增记录（已有记录不会被删除）。"
-        : "当前未装本机助手且无本地记录，已自动使用最轻量的「仅复制」模式；需要存库或接 AI 时，切换上方选项或展开下方可选卡片。"
-  } else {
-    const srcLabel = bridgeConnected
-      ? currentDataMode === "workbench"
-        ? "已连接工作台"
-        : "已连接本地库"
-      : standaloneTotal > 0
-        ? `浏览器内已存 ${standaloneTotal} 条`
-        : "浏览器暂存模式"
-    pill.textContent = "完整入库生效"
-    pill.className = "tag-pill ok"
-    hint.textContent = `当前生效：完整入库（${srcLabel}）。如只需要复制字段，可随时切到「仅复制」。`
-  }
-
-  if (forceFoldSync || !sectionAutoApplied) {
-    sectionAutoApplied = true
-    const shouldOpen = effective === "library"
-    ;(el("#library-section") as HTMLDetailsElement).open = shouldOpen
-    ;(el("#agent-section") as HTMLDetailsElement).open = shouldOpen
+function syncOptionalSections(): void {
+  const libActive = bridgeConnected || standaloneTotal > 0
+  if (!foldAutoSynced) {
+    foldAutoSynced = true
+    ;(el("#library-fold") as HTMLDetailsElement).open = libActive
   }
   if (!agentTabManuallySelected) {
-    setActiveAgentTab(effective === "copy" ? "clipboard" : "library")
+    setActiveAgentTab(libActive ? "library" : "clipboard")
   }
 }
 
@@ -148,7 +113,7 @@ function updateStandaloneBox(params: {
 }): void {
   const box = el("#standalone-box")
   const total = params.notesCount + params.creatorsCount
-  const showBox = total > 0 || !params.connected
+  const showBox = total > 0
   box.hidden = !showBox
   if (!showBox) return
 
@@ -262,7 +227,7 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
       notesCount: res.data.standaloneNotesCount ?? 0,
       creatorsCount: res.data.standaloneCreatorsCount ?? 0
     })
-    updateUsageModeUI(false)
+    syncOptionalSections()
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
@@ -311,12 +276,12 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     const sCreators = res?.ok ? res.data.standaloneCreatorsCount ?? res.data.creatorsCount ?? 0 : 0
     standaloneTotal = sNotes + sCreators
     badge.textContent =
-      standaloneTotal > 0 ? `浏览器独立模式 · 笔记 ${sNotes} / 博主 ${sCreators}` : "未连接本机助手"
+      standaloneTotal > 0 ? `浏览器暂存 · 笔记 ${sNotes} / 博主 ${sCreators}` : "未连接本地库"
     guide.hidden = false
     updateStandaloneBox({ connected: false, notesCount: sNotes, creatorsCount: sCreators })
-    updateUsageModeUI(false)
+    syncOptionalSections()
     updateAgentPromptPreview()
-    setStatus("#bridge-status", "未装本机助手不影响复制或浏览器内暂存；需要直写本地库时再运行上方命令", "")
+    setStatus("#bridge-status", "", "")
     return null
   }
 }
@@ -383,37 +348,22 @@ async function init(): Promise<void> {
     updateAgentPromptPreview()
   })
 
-  document.querySelectorAll<HTMLButtonElement>("[data-usage-mode]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const mode = (btn.dataset.usageMode || "auto") as UsageModePreference
-      agentTabManuallySelected = false
-      currentPrefs = await savePreferences({ ...currentPrefs, usageMode: mode })
-      updateUsageModeUI(true)
-    })
-  })
-
   document.querySelectorAll<HTMLButtonElement>(".agent-tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       agentTabManuallySelected = true
-      setActiveAgentTab((btn.dataset.atab || "library") as AgentPromptScenario)
+      setActiveAgentTab((btn.dataset.atab || "clipboard") as AgentPromptScenario)
     })
   })
 
   el("#copy-agent-prompt").addEventListener("click", async () => {
     const text = el<HTMLTextAreaElement>("#agent-prompt-preview").value
     await navigator.clipboard.writeText(text)
-    setStatus("#agent-status", "已复制接入提示词，可直接发给你的 AI", "ok")
+    setStatus("#agent-status", "已复制提示词", "ok")
   })
 
   el("#copy-agent-skill").addEventListener("click", async () => {
     await navigator.clipboard.writeText(AGENT_SKILL_MARKDOWN)
-    setStatus("#agent-status", "已复制通用 SKILL.md 全文", "ok")
-  })
-
-  el("#copy-cli-install").addEventListener("click", async () => {
-    const installDirVal = el<HTMLInputElement>("#install-dir").value.trim() || detectedBrowserDir
-    await navigator.clipboard.writeText(buildInstallCommand(installDirVal))
-    setStatus("#agent-status", "已复制安装命令", "ok")
+    setStatus("#agent-status", "已复制 SKILL.md", "ok")
   })
 
   el("#recheck-bridge").addEventListener("click", () => {
