@@ -36,7 +36,7 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
-HOST_VERSION = "0.2.0"
+HOST_VERSION = "0.3.0"
 NATIVE_HOST_NAME = "com.redclipper.host"
 LEGACY_NATIVE_HOST_NAME = "com.qingcheng.redclipper"
 EXTENSION_ID = "pnhifbanpjfjnjmcfhlkhihnbdgconcg"
