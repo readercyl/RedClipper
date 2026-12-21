@@ -328,7 +328,7 @@ class TestRedClipperCli(unittest.TestCase):
             encoding="utf-8",
         )
         os.environ.pop("REDCLIPPER_SKIP_BROWSER_SCAN", None)
-        with mock.patch.object(Path, "home", return_value=fake_home):
+        with mock.patch.object(Path, "home", return_value=fake_home), mock.patch.object(sys, "platform", "darwin"):
             found = self.rc.detect_browser_extension_dirs()
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["path"], str(unpacked.resolve()))
