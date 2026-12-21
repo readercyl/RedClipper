@@ -1,5 +1,7 @@
 export type AccountScopeChoice = "auto" | (string & {})
 export type ResolvedAccountScope = string
+export type UsageModePreference = "auto" | "copy" | "library"
+export type EffectiveUsageMode = "copy" | "library"
 
 export type CopyFormat = "default" | "json" | "csv" | "tsv"
 export type ContentTopicMode = "keep" | "normalizeTopics" | "removeTopics"
@@ -70,6 +72,7 @@ export interface CopyPreferences {
 }
 
 export interface ExtensionPreferences {
+  usageMode: UsageModePreference
   defaultScope: AccountScopeChoice
   autoFetchBloggerForNote: boolean
   copy: CopyPreferences

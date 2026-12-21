@@ -27,11 +27,14 @@ description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理小�
 ### 方式 A：免 Node 直接装 Release 安装包（推荐，仅需 Python 3 + Chrome/Edge）
 
 \`\`\`bash
-# macOS / Linux：下载校验最新 Release 并注册 CLI、Native Host 与 Skill
+# 仅复制 / 纯浏览器模式（不注册本机桥接与 CLI，最轻量）：
+curl -fsSL https://raw.githubusercontent.com/readercyl/RedClipper/main/scripts/install-from-release.sh | bash -s -- --extension-only
+
+# 完整模式（下载校验最新 Release 并注册 CLI、Native Host 与 Skill）：
 curl -fsSL https://raw.githubusercontent.com/readercyl/RedClipper/main/scripts/install-from-release.sh | bash
 \`\`\`
 
-或者让用户把最新 \`RedClipper-vX.Y.Z.zip\` 解压到固定普通目录（避免放在受系统权限保护的特殊目录，如默认 \`~/.local/share/RedClipper/extension\`），然后执行：
+或者让用户把最新 \`RedClipper-vX.Y.Z.zip\` 解压到固定普通目录（避免放在受系统权限保护的特殊目录，如默认 \`~/.local/share/RedClipper/extension\`）。如果用户**只需要复制笔记/博主字段**，无需执行下方脚本，直接跳到「最后一步」加载扩展即可；若需本地存库 / SQLite / Agent 联动，再执行：
 
 \`\`\`bash
 # macOS / Linux
@@ -126,9 +129,10 @@ export function buildAgentPrompt(scenario: AgentPromptScenario, ctx: AgentPrompt
     return [
       "我正在使用开源小红书对标采集扩展「RedClipper」（仓库 https://github.com/" + repo + " ），请帮我完成本机配置并接入你的工作流：",
       "",
-      "1. 如果我还没解压/注册本机助手，可直接从最新 Release 一键安装或运行本地脚本：",
-      `   - 一键下载安装（推荐）：curl -fsSL https://raw.githubusercontent.com/${repo}/main/scripts/install-from-release.sh | bash`,
-      `   - 若我已解压，直接运行：${installCmd}`,
+      "1. 如果我还没解压扩展，可直接从最新 Release 一键下载（只用复制功能可加 --extension-only，跳过本机助手）：",
+      `   - 仅复制（最轻量）：curl -fsSL https://raw.githubusercontent.com/${repo}/main/scripts/install-from-release.sh | bash -s -- --extension-only`,
+      `   - 完整安装（含本地库与 CLI）：curl -fsSL https://raw.githubusercontent.com/${repo}/main/scripts/install-from-release.sh | bash`,
+      `   - 若我已解压并需本地库，直接运行：${installCmd}`,
       "2. 按我指定的目录与分库方式写入配置（可同步 JSON 与本地 SQLite 数据库）：",
       `   redclipper config set --data-dir "${dataDir}" --scopes "${ctx.scopes.length ? ctx.scopes.join(", ") : "默认分组"}" --json`,
       `3. 读取技能文件（位于 ${skillHint}，或直接执行 \`redclipper skill\`），然后运行 \`redclipper status --json\` 与 \`redclipper db-info --json\` 验证保存路径、数据库状态与当前数量。`,

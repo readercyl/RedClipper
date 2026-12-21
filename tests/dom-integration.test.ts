@@ -329,4 +329,60 @@ describe("content & main-bridge integration on XHS DOM", () => {
     const singleNoteHost = document.querySelector('[data-redclipper-bar="note"]')
     expect((singleNoteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(true)
   })
+
+  it("uses clean copy-only mode by default for fresh browser-only users and skips lookup", async () => {
+    history.pushState({}, "", "/explore")
+    const sendSpy = vi.fn(async (msg: Record<string, unknown>) => {
+      if (msg.type === "BRIDGE_STATUS") {
+        return {
+          ok: true,
+          data: {
+            connected: false,
+            standalone: true,
+            availableScopes: ["默认分组"],
+            notesCount: 0,
+            creatorsCount: 0,
+            standaloneNotesCount: 0,
+            standaloneCreatorsCount: 0,
+            recent: []
+          }
+        }
+      }
+      return { ok: true, data: { exists: false } }
+    })
+    ;(globalThis as unknown as Record<string, unknown>).chrome = {
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {}
+        }
+      },
+      runtime: {
+        sendMessage: sendSpy,
+        onMessage: { addListener: () => {} }
+      }
+    }
+
+    await import("../src/injected/main-bridge")
+    await import("../src/content/index")
+    await new Promise((r) => setTimeout(r, 80))
+
+    const dockHost = document.querySelector('[data-redclipper-bar="dock"]')
+    expect(dockHost?.shadowRoot?.querySelector("#rc-dock-sub")?.textContent).toBe("仅复制")
+    expect((dockHost?.shadowRoot?.querySelector("#rc-dock-recent") as HTMLElement | null)?.hidden).toBe(true)
+    expect((dockHost?.shadowRoot?.querySelector("#rc-dock-refresh") as HTMLElement | null)?.hidden).toBe(true)
+    expect(dockHost?.shadowRoot?.querySelector("#rc-dock-opt")?.textContent).toBe("设置与格式")
+
+    document.body.innerHTML = `<div id="noteContainer"><div class="note-content">纯复制</div></div>`
+    history.pushState({}, "", "/explore/6a9d6e5700000000250376f9")
+    await new Promise((r) => setTimeout(r, 120))
+    const noteHost = document.querySelector('[data-redclipper-bar="note"]')
+    expect((noteHost?.shadowRoot?.querySelector("#rc-save-btn") as HTMLElement | null)?.hidden).toBe(true)
+    expect((noteHost?.shadowRoot?.querySelector("#rc-lib-badge") as HTMLElement | null)?.hidden).toBe(true)
+    expect((noteHost?.shadowRoot?.querySelector(".rc-scope-wrap") as HTMLElement | null)?.hidden).toBe(true)
+    const copyBtn = noteHost?.shadowRoot?.querySelector("#rc-copy-btn") as HTMLButtonElement | null
+    expect(copyBtn?.classList.contains("rc-btn-primary")).toBe(true)
+    expect(copyBtn?.textContent).toContain("复制笔记")
+    expect(sendSpy.mock.calls.some((call) => call[0].type === "LOOKUP_ITEM")).toBe(false)
+  })
 })

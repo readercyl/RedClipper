@@ -12,11 +12,14 @@ description: "通过 redclipper CLI 与本地 JSON / SQLite 数据库管理小�
 ### 方式 A：免 Node 直接装 Release 安装包（推荐，仅需 Python 3 + Chrome/Edge）
 
 ```bash
-# macOS / Linux：下载校验最新 Release 并注册 CLI、Native Host 与 Skill
+# 仅复制 / 纯浏览器模式（不注册本机桥接与 CLI，最轻量）：
+curl -fsSL https://raw.githubusercontent.com/readercyl/RedClipper/main/scripts/install-from-release.sh | bash -s -- --extension-only
+
+# 完整模式（下载校验最新 Release 并注册 CLI、Native Host 与 Skill）：
 curl -fsSL https://raw.githubusercontent.com/readercyl/RedClipper/main/scripts/install-from-release.sh | bash
 ```
 
-或者让用户把最新 `RedClipper-vX.Y.Z.zip` 解压到固定普通目录（避免放在受系统权限保护的特殊目录，如默认 `~/.local/share/RedClipper/extension`），然后执行：
+或者让用户把最新 `RedClipper-vX.Y.Z.zip` 解压到固定普通目录（避免放在受系统权限保护的特殊目录，如默认 `~/.local/share/RedClipper/extension`）。如果用户**只需要复制笔记/博主字段**，无需执行下方脚本，直接跳到「最后一步」加载扩展即可；若需本地存库 / SQLite / Agent 联动，再执行：
 
 ```bash
 # macOS / Linux

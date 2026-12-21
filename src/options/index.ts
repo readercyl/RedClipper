@@ -6,7 +6,7 @@ import {
 } from "../shared/agent-prompts"
 import { BLOGGER_COLUMNS, DEFAULT_COPY_PREFS, NOTE_COLUMNS } from "../shared/fields"
 import type { ApplyUpdateResult, BridgeResponse } from "../shared/messages"
-import { loadPreferences, savePreferences } from "../shared/prefs"
+import { loadPreferences, resolveEffectiveUsageMode, savePreferences } from "../shared/prefs"
 import { compareVersions } from "../shared/semver"
 import type {
   AccountScopeChoice,
@@ -15,10 +15,12 @@ import type {
   ContentTopicMode,
   CopyFormat,
   DurationFormatMode,
+  EffectiveUsageMode,
   ExtensionPreferences,
   NativeBridgeStatus,
   NumberFormatMode,
-  UpdateInfo
+  UpdateInfo,
+  UsageModePreference
 } from "../shared/types"
 
 const STORAGE_PENDING_UPGRADE_KEY = "redclipper_pending_update_target"
@@ -32,11 +34,14 @@ const el = <T extends HTMLElement>(sel: string): T => {
 let currentPrefs: ExtensionPreferences
 let pendingUpdate: UpdateInfo | null = null
 let bridgeConnected = false
+let standaloneTotal = 0
 let detectedBrowserDir = ""
 let currentDataMode: "workbench" | "folder" = "folder"
 let currentDbPath = ""
 let currentScopes: string[] = ["默认分组"]
 let activeAgentScenario: AgentPromptScenario = "library"
+let agentTabManuallySelected = false
+let sectionAutoApplied = false
 
 function parseCustomScopesInput(raw: string): string[] {
   const seen = new Set<string>()
@@ -49,6 +54,58 @@ function parseCustomScopesInput(raw: string): string[] {
     if (out.length >= 12) break
   }
   return out
+}
+
+function setActiveAgentTab(scenario: AgentPromptScenario): void {
+  activeAgentScenario = scenario
+  document.querySelectorAll<HTMLButtonElement>(".agent-tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.atab === scenario)
+  })
+  updateAgentPromptPreview()
+}
+
+function updateUsageModeUI(forceFoldSync = false): void {
+  const pref: UsageModePreference = currentPrefs.usageMode || "auto"
+  const effective: EffectiveUsageMode = resolveEffectiveUsageMode(pref, {
+    connected: bridgeConnected,
+    standaloneTotal
+  })
+  document.querySelectorAll<HTMLButtonElement>("[data-usage-mode]").forEach((btn) => {
+    const active = btn.dataset.usageMode === pref
+    btn.classList.toggle("active", active)
+    btn.setAttribute("aria-checked", String(active))
+  })
+  const pill = el("#mode-active-pill")
+  const hint = el("#usage-mode-hint")
+  if (effective === "copy") {
+    pill.textContent = "仅复制生效"
+    pill.className = "tag-pill"
+    hint.textContent =
+      pref === "copy"
+        ? "已设为仅复制：小红书页面只保留一键复制按钮，不会新增记录（已有记录不会被删除）。"
+        : "当前未装本机助手且无本地记录，已自动使用最轻量的「仅复制」模式；需要存库或接 AI 时，切换上方选项或展开下方可选卡片。"
+  } else {
+    const srcLabel = bridgeConnected
+      ? currentDataMode === "workbench"
+        ? "已连接工作台"
+        : "已连接本地库"
+      : standaloneTotal > 0
+        ? `浏览器内已存 ${standaloneTotal} 条`
+        : "浏览器暂存模式"
+    pill.textContent = "完整入库生效"
+    pill.className = "tag-pill ok"
+    hint.textContent = `当前生效：完整入库（${srcLabel}）。如只需要复制字段，可随时切到「仅复制」。`
+  }
+
+  if (forceFoldSync || !sectionAutoApplied) {
+    sectionAutoApplied = true
+    const shouldOpen = effective === "library"
+    ;(el("#library-section") as HTMLDetailsElement).open = shouldOpen
+    ;(el("#agent-section") as HTMLDetailsElement).open = shouldOpen
+  }
+  if (!agentTabManuallySelected) {
+    setActiveAgentTab(effective === "copy" ? "clipboard" : "library")
+  }
 }
 
 function updateAgentPromptPreview(): void {
@@ -172,6 +229,7 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
 
   if (res?.ok && res.data.connected && res.data.config) {
     bridgeConnected = true
+    standaloneTotal = (res.data.standaloneNotesCount ?? 0) + (res.data.standaloneCreatorsCount ?? 0)
     guide.hidden = true
     const cfg = res.data.config
     currentPrefs = await loadPreferences()
@@ -204,6 +262,7 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
       notesCount: res.data.standaloneNotesCount ?? 0,
       creatorsCount: res.data.standaloneCreatorsCount ?? 0
     })
+    updateUsageModeUI(false)
     el<HTMLInputElement>("#data-dir").value = cfg.data_dir || ""
     el<HTMLInputElement>("#install-dir").value = cfg.install_dir || ""
     el<HTMLInputElement>("#raw-dir").value = cfg.raw_dir || ""
@@ -250,11 +309,14 @@ async function refreshBridge(): Promise<NativeBridgeStatus | null> {
     reloadBtn.hidden = true
     const sNotes = res?.ok ? res.data.standaloneNotesCount ?? res.data.notesCount ?? 0 : 0
     const sCreators = res?.ok ? res.data.standaloneCreatorsCount ?? res.data.creatorsCount ?? 0 : 0
-    badge.textContent = `浏览器独立模式 · 笔记 ${sNotes} / 博主 ${sCreators}`
+    standaloneTotal = sNotes + sCreators
+    badge.textContent =
+      standaloneTotal > 0 ? `浏览器独立模式 · 笔记 ${sNotes} / 博主 ${sCreators}` : "未连接本机助手"
     guide.hidden = false
     updateStandaloneBox({ connected: false, notesCount: sNotes, creatorsCount: sCreators })
+    updateUsageModeUI(false)
     updateAgentPromptPreview()
-    setStatus("#bridge-status", "当前正在浏览器内独立运行；如需读写本地文件夹可安装本机助手", "")
+    setStatus("#bridge-status", "未装本机助手不影响复制或浏览器内暂存；需要直写本地库时再运行上方命令", "")
     return null
   }
 }
@@ -321,14 +383,19 @@ async function init(): Promise<void> {
     updateAgentPromptPreview()
   })
 
+  document.querySelectorAll<HTMLButtonElement>("[data-usage-mode]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mode = (btn.dataset.usageMode || "auto") as UsageModePreference
+      agentTabManuallySelected = false
+      currentPrefs = await savePreferences({ ...currentPrefs, usageMode: mode })
+      updateUsageModeUI(true)
+    })
+  })
+
   document.querySelectorAll<HTMLButtonElement>(".agent-tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = (btn.dataset.atab || "library") as AgentPromptScenario
-      activeAgentScenario = target
-      document.querySelectorAll<HTMLButtonElement>(".agent-tab-btn").forEach((b) => {
-        b.classList.toggle("active", b === btn)
-      })
-      updateAgentPromptPreview()
+      agentTabManuallySelected = true
+      setActiveAgentTab((btn.dataset.atab || "library") as AgentPromptScenario)
     })
   })
 

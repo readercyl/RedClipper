@@ -3,8 +3,26 @@ set -euo pipefail
 
 REPO="${REDCLIPPER_GITHUB_REPO:-readercyl/RedClipper}"
 INSTALL_DIR="${REDCLIPPER_INSTALL_DIR:-$HOME/.local/share/RedClipper/extension}"
-DATA_DIR="${1:-${REDCLIPPER_DATA_DIR:-}}"
+DATA_DIR="${REDCLIPPER_DATA_DIR:-}"
 TAG="${REDCLIPPER_TAG:-}"
+EXTENSION_ONLY=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --extension-only)
+      EXTENSION_ONLY=1
+      ;;
+    --help|-h)
+      echo "用法：install-from-release.sh [--extension-only] [data_dir]"
+      exit 0
+      ;;
+    *)
+      if [[ -z "$DATA_DIR" ]]; then
+        DATA_DIR="$arg"
+      fi
+      ;;
+  esac
+done
 
 if ! command -v curl >/dev/null 2>&1; then
   echo "错误：需要 curl" >&2
@@ -61,13 +79,17 @@ mv "$INSTALL_DIR.next" "$INSTALL_DIR"
 
 chmod +x "$INSTALL_DIR/host/redclipper.py" "$INSTALL_DIR/host/install.sh" || true
 
-if [[ -n "$DATA_DIR" ]]; then
-  bash "$INSTALL_DIR/host/install.sh" "$DATA_DIR"
+if [[ "$EXTENSION_ONLY" -eq 1 ]]; then
+  echo ""
+  echo "RedClipper $TAG 扩展文件已就绪（仅复制/纯浏览器模式，未注册本机桥接）："
 else
-  bash "$INSTALL_DIR/host/install.sh"
+  if [[ -n "$DATA_DIR" ]]; then
+    bash "$INSTALL_DIR/host/install.sh" "$DATA_DIR"
+  else
+    bash "$INSTALL_DIR/host/install.sh"
+  fi
+  echo ""
+  echo "RedClipper $TAG 已安装就绪！"
 fi
-
-echo ""
-echo "RedClipper $TAG 已安装就绪！"
 echo "扩展文件夹：$INSTALL_DIR"
 echo "接下来只需在 Chrome 打开 chrome://extensions -> 打开「开发者模式」-> 点「加载已解压的扩展程序」-> 选择上述路径。"
